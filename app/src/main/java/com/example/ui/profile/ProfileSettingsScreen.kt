@@ -17,15 +17,21 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,8 +52,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.R
 import com.example.auth.signOutUser
 import com.example.model.StudentProfile
+import com.example.timer.FocusTimerService
+import com.example.ui.components.InlineNoticeBanner
 import com.example.ui.components.NeetSectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.ThemePreference
@@ -68,6 +78,13 @@ fun ProfileSettingsScreen(
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
+    val activeSyllabusInfo by viewModel.activeSyllabusInfo.collectAsStateWithLifecycle()
+    val schedules by viewModel.schedules.collectAsStateWithLifecycle()
+    val sessions by viewModel.studySessions.collectAsStateWithLifecycle()
+    val testAttempts by viewModel.testAttempts.collectAsStateWithLifecycle()
+    val resources by viewModel.sharedResources.collectAsStateWithLifecycle()
+    val firebaseConnection by viewModel.firebaseConnectionState.collectAsStateWithLifecycle()
+    val databaseId = remember(context) { context.getString(R.string.firestore_database_id) }
 
     val current = profile ?: StudentProfile()
 
@@ -337,8 +354,117 @@ fun ProfileSettingsScreen(
         }
 
         item {
+            NeetSectionHeader(title = "Firebase Connection & Offline Cache")
+            Spacer(modifier = Modifier.height(6.dp))
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                imageVector = if (firebaseConnection.lastSyncError != null) Icons.Outlined.CloudOff else Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = if (firebaseConnection.lastSyncError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                            Text("Build & Sync Diagnostics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        StatusPill(
+                            text = when {
+                                firebaseConnection.testing -> "Testing..."
+                                firebaseConnection.lastSyncError != null -> "Sync Error"
+                                firebaseConnection.connected -> "Connected"
+                                else -> "Connecting"
+                            },
+                            containerColor = when {
+                                firebaseConnection.lastSyncError != null -> MaterialTheme.colorScheme.errorContainer
+                                firebaseConnection.connected -> MaterialTheme.colorScheme.primaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = when {
+                                firebaseConnection.lastSyncError != null -> MaterialTheme.colorScheme.onErrorContainer
+                                firebaseConnection.connected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Text(
+                        text = "Build: ${BuildConfig.BUILD_TYPE.uppercase()} v${BuildConfig.VERSION_NAME} • App Check: ${if (BuildConfig.DEBUG) "Debug Provider" else "reCAPTCHA Enterprise"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Firestore DB: $databaseId",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Offline Cache: ${activeSyllabusInfo.third.size} syllabus chapters • ${schedules.size} schedules • ${sessions.size} focus sessions • ${testAttempts.size} tests • ${resources.size} shared resources",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!firebaseConnection.lastSyncError.isNullOrBlank()) {
+                        InlineNoticeBanner(
+                            icon = Icons.Outlined.CloudOff,
+                            message = firebaseConnection.lastSyncError!!,
+                            isError = true
+                        )
+                    } else if (!firebaseConnection.diagnosticSummary.isNullOrBlank()) {
+                        InlineNoticeBanner(
+                            icon = Icons.Outlined.CloudDone,
+                            message = firebaseConnection.diagnosticSummary!!,
+                            isError = false
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.testFirebaseConnection() },
+                            enabled = !firebaseConnection.testing,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("test_firebase_connection_button")
+                        ) {
+                            if (firebaseConnection.testing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Testing...")
+                            } else {
+                                Icon(Icons.Outlined.CloudDone, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Test Read/Write")
+                            }
+                        }
+                        if (firebaseConnection.lastSyncError != null) {
+                            OutlinedButton(
+                                onClick = { viewModel.retryFirebaseSync() },
+                                modifier = Modifier.testTag("retry_firebase_sync_button")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry Sync")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             OutlinedButton(
                 onClick = {
+                    FocusTimerService.stopService(context)
                     signOutUser(
                         credentialManager = credentialManager,
                         scope = scope,

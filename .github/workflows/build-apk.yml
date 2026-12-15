@@ -18,17 +18,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Generate debug keystore
+      - name: Restore registered debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          else
+            echo "ERROR: debug.keystore.base64 not found. Generating a random keystore breaks Google Sign-In SHA-1 verification."
+            exit 1
+          fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android | grep -E "SHA1:|SHA256:"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6

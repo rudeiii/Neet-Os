@@ -20,9 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,7 +61,9 @@ import com.example.viewmodel.StudentViewModel
 
 @Composable
 fun SyllabusScreen(
-    viewModel: StudentViewModel
+    viewModel: StudentViewModel,
+    onPracticeChapter: (NeetSubject, String) -> Unit,
+    onFocusChapter: (NeetSubject, String) -> Unit
 ) {
     val officialSyllabi by viewModel.officialSyllabi.collectAsStateWithLifecycle()
     val personalSyllabi by viewModel.personalSyllabi.collectAsStateWithLifecycle()
@@ -65,6 +71,7 @@ fun SyllabusScreen(
     val activeInfo by viewModel.activeSyllabusInfo.collectAsStateWithLifecycle()
 
     var selectedSubject by remember { mutableStateOf("All") }
+    var searchQuery by remember { mutableStateOf("") }
     var showCreatePersonalDialog by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -81,8 +88,15 @@ fun SyllabusScreen(
     }
 
     val activeChapters = activeInfo.third
-    val filteredChapters = if (selectedSubject == "All") activeChapters
-    else activeChapters.filter { it.subject.equals(selectedSubject, ignoreCase = true) }
+    val filteredChapters = remember(activeChapters, selectedSubject, searchQuery) {
+        activeChapters.filter { chapter ->
+            val subjOk = selectedSubject == "All" || chapter.subject.equals(selectedSubject, ignoreCase = true)
+            val qOk = searchQuery.isBlank() ||
+                chapter.chapterName.contains(searchQuery, ignoreCase = true) ||
+                chapter.topics.any { it.contains(searchQuery, ignoreCase = true) }
+            subjOk && qOk
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -152,14 +166,31 @@ fun SyllabusScreen(
             }
         }
 
-        // Subject Filter (Physics, Chemistry, Biology)
+        // Search bar + Subject Filter (Physics, Chemistry, Biology)
+        if (activeChapters.isNotEmpty()) {
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search chapter or NCERT topic...") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search syllabus") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("syllabus_search_input")
+                )
+            }
+        }
+
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf("All") + NeetSubject.allDisplayNames) { subj ->
+                    val count = if (subj == "All") activeChapters.size
+                    else activeChapters.count { it.subject.equals(subj, ignoreCase = true) }
                     FilterChip(
                         selected = selectedSubject == subj,
                         onClick = { selectedSubject = subj },
-                        label = { Text(subj) }
+                        label = { Text(if (activeChapters.isNotEmpty()) "$subj ($count)" else subj) }
                     )
                 }
             }
@@ -167,11 +198,28 @@ fun SyllabusScreen(
 
         if (filteredChapters.isEmpty()) {
             item {
-                EmptyStateCard(
-                    icon = Icons.AutoMirrored.Outlined.MenuBook,
-                    title = "No Syllabus Chapters Loaded",
-                    message = "Wait for your administrator to publish the Official NEET UG Syllabus, or create/import your own private Personal Syllabus above."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    EmptyStateCard(
+                        icon = Icons.AutoMirrored.Outlined.MenuBook,
+                        title = if (activeChapters.isEmpty()) "No Syllabus Chapters Loaded" else "No Matching Chapters",
+                        message = if (activeChapters.isEmpty())
+                            "Load the complete 72-chapter NTA NEET UG syllabus in one tap, or wait for an administrator to publish an official version."
+                        else "Try clearing your search filter."
+                    )
+                    if (activeChapters.isEmpty()) {
+                        Button(
+                            onClick = { viewModel.loadStandardNeetPersonalSyllabus() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("load_standard_neet_syllabus_button")
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Load Standard NTA NEET UG Syllabus (72 Chapters)")
+                        }
+                    }
+                }
             }
         } else {
             items(filteredChapters, key = { "${it.subject}_${it.id}_${it.chapterName}" }) { chapter ->
@@ -181,7 +229,9 @@ fun SyllabusScreen(
                     progress = prog,
                     onToggleComplete = { viewModel.toggleChapterCompleted(activeInfo.first, chapter, prog) },
                     onAddRevision = { viewModel.incrementChapterRevision(activeInfo.first, chapter, prog) },
-                    onSetConfidence = { conf -> viewModel.updateChapterConfidence(activeInfo.first, chapter, prog, conf) }
+                    onSetConfidence = { conf -> viewModel.updateChapterConfidence(activeInfo.first, chapter, prog, conf) },
+                    onPractice = { onPracticeChapter(NeetSubject.fromName(chapter.subject), chapter.chapterName) },
+                    onFocus = { onFocusChapter(NeetSubject.fromName(chapter.subject), chapter.chapterName) }
                 )
             }
         }
@@ -206,7 +256,9 @@ private fun SyllabusChapterRowCard(
     progress: ChapterProgress?,
     onToggleComplete: () -> Unit,
     onAddRevision: () -> Unit,
-    onSetConfidence: (String) -> Unit
+    onSetConfidence: (String) -> Unit,
+    onPractice: () -> Unit,
+    onFocus: () -> Unit
 ) {
     val completed = progress?.completed ?: false
     val revCount = progress?.revisionCount ?: 0
@@ -276,6 +328,28 @@ private fun SyllabusChapterRowCard(
                     Icon(Icons.Outlined.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Rev $revCount/${chapter.recommendedRevisions}")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPractice,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Practice MCQs")
+                }
+                OutlinedButton(
+                    onClick = onFocus,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Focus Timer")
                 }
             }
         }

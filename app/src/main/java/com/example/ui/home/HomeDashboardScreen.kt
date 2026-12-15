@@ -19,24 +19,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.analytics.StudentAnalyticsEngine
+import com.example.model.NeetSubject
 import com.example.model.ScheduleMode
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MetricTile
@@ -61,6 +72,7 @@ import java.util.Calendar
 fun HomeDashboardScreen(
     viewModel: StudentViewModel,
     onOpenTimer: () -> Unit,
+    onStartTimerForTask: (NeetSubject, String) -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenPractice: () -> Unit,
     onOpenTests: () -> Unit,
@@ -186,6 +198,28 @@ fun HomeDashboardScreen(
             }
         }
 
+        // 1b. Quick First-Time Setup Card (when onboarding not completed or no syllabus loaded)
+        val needsSetup = (profile != null && !profile!!.onboardingCompleted) || syllabusInfo.third.isEmpty()
+        if (needsSetup) {
+            item {
+                QuickOnboardingCard(
+                    hasSyllabus = syllabusInfo.third.isNotEmpty(),
+                    initialExamDate = profile?.targetExamDate ?: "2027-05-02",
+                    initialHours = profile?.dailyStudyHours ?: 8,
+                    initialSubject = profile?.preferredSubject ?: "Balanced",
+                    onComplete = { date, hours, subj ->
+                        viewModel.completeQuickOnboarding(
+                            targetExamDate = date,
+                            dailyStudyHours = hours,
+                            coachingHours = profile?.coachingHours ?: 4,
+                            preferredSubject = subj,
+                            loadStandardSyllabusIfEmpty = syllabusInfo.third.isEmpty()
+                        )
+                    }
+                )
+            }
+        }
+
         // 2. Study-Time & Accuracy Summary Row
         item {
             Row(
@@ -263,14 +297,56 @@ fun HomeDashboardScreen(
                             }
                             StatusPill(text = "${nextTask.durationMinutes}m")
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onStartTimerForTask(NeetSubject.fromName(nextTask.subject), nextTask.chapter)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("home_next_task_timer_button")
+                            ) {
+                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Start Focus")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.updateScheduleTaskStatus(dailySchedule, nextTask.id, "COMPLETED")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("home_next_task_done_button")
+                            ) {
+                                Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Mark Done")
+                            }
+                        }
                     }
                 }
             } else {
-                EmptyStateCard(
-                    icon = Icons.Outlined.CalendarMonth,
-                    title = "No Active Daily Plan",
-                    message = "Generate an AI-powered NEET Daily, Weekly, Monthly, or Full Roadmap schedule grounded in your syllabus."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EmptyStateCard(
+                        icon = Icons.Outlined.CalendarMonth,
+                        title = "No Active Daily Plan",
+                        message = "Generate an AI-powered NEET Daily, Weekly, Monthly, or Full Roadmap schedule grounded in your syllabus."
+                    )
+                    Button(
+                        onClick = onOpenSchedule,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_open_planner_cta")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Create Study Schedule")
+                    }
+                }
             }
         }
 
@@ -423,3 +499,96 @@ private fun QuickActionTile(
         }
     }
 }
+
+@Composable
+private fun QuickOnboardingCard(
+    hasSyllabus: Boolean,
+    initialExamDate: String,
+    initialHours: Int,
+    initialSubject: String,
+    onComplete: (examDate: String, dailyHours: Int, preferredSubject: String) -> Unit
+) {
+    var selectedExamDate by remember(initialExamDate) { mutableStateOf(initialExamDate) }
+    var selectedHours by remember(initialHours) { mutableIntStateOf(initialHours) }
+    var selectedSubject by remember(initialSubject) { mutableStateOf(initialSubject) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("quick_onboarding_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.RocketLaunch,
+                    contentDescription = "Quick Setup",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = if (hasSyllabus) "Finish Your NEET Study Setup" else "Quick Start NEET UG Setup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Text(
+                text = if (hasSyllabus)
+                    "Pick your target exam date and daily self-study hours so AI schedules match your routine."
+                else
+                    "Set your target exam and load the 72-chapter NTA NEET UG syllabus in one tap to unlock AI Planner & progress tracking.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+
+            Text("Target Exam", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("NEET 2026" to "2026-05-03", "NEET 2027" to "2027-05-02", "NEET 2028" to "2028-05-07").forEach { (label, date) ->
+                    FilterChip(
+                        selected = selectedExamDate == date,
+                        onClick = { selectedExamDate = date },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Text("Daily Study Hours", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(6, 8, 10, 12).forEach { hrs ->
+                    FilterChip(
+                        selected = selectedHours == hrs,
+                        onClick = { selectedHours = hrs },
+                        label = { Text("${hrs}h") }
+                    )
+                }
+            }
+
+            Text("Focus Priority", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Balanced", "Physics", "Chemistry", "Biology").forEach { subj ->
+                    FilterChip(
+                        selected = selectedSubject == subj,
+                        onClick = { selectedSubject = subj },
+                        label = { Text(subj) }
+                    )
+                }
+            }
+
+            Button(
+                onClick = { onComplete(selectedExamDate, selectedHours, selectedSubject) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("complete_quick_onboarding_button")
+            ) {
+                Text(if (hasSyllabus) "Save Setup" else "Complete Setup & Load 72 NEET Chapters")
+            }
+        }
+    }
+}
+

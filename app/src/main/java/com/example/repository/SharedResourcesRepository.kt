@@ -55,6 +55,7 @@ class SharedResourcesRepository(
                     originalFileName = e.originalFileName,
                     storageLocation = e.localPdfPath,
                     fileSize = e.fileSize,
+                    fileType = e.fileType,
                     version = e.version,
                     publicationStatus = e.publicationStatus,
                     processingStatus = e.processingStatus,
@@ -78,7 +79,12 @@ class SharedResourcesRepository(
                     snap.toObjects(SharedResource::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .onEach { list ->
-                    dao.upsertSharedResources(list.map { it.toCacheEntity() })
+                    if (list.isEmpty()) {
+                        dao.clearSharedResources()
+                    } else {
+                        dao.upsertSharedResources(list.map { it.toCacheEntity() })
+                        dao.deleteSharedResourcesNotIn(list.map { it.id })
+                    }
                 }
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }
@@ -103,7 +109,12 @@ class SharedResourcesRepository(
                     snap.toObjects(SharedResource::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .onEach { list ->
-                    dao.upsertSharedResources(list.map { it.toCacheEntity() })
+                    if (list.isEmpty()) {
+                        dao.clearSharedResources()
+                    } else {
+                        dao.upsertSharedResources(list.map { it.toCacheEntity() })
+                        dao.deleteSharedResourcesNotIn(list.map { it.id })
+                    }
                 }
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }
@@ -382,6 +393,7 @@ class SharedResourcesRepository(
         originalFileName = originalFileName,
         localPdfPath = storageLocation,
         fileSize = fileSize,
+        fileType = fileType,
         version = version,
         publicationStatus = publicationStatus,
         processingStatus = processingStatus,

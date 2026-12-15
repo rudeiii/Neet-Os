@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
@@ -35,7 +36,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +65,7 @@ fun PracticeScreen(
     onOpenLibrary: () -> Unit
 ) {
     val state by viewModel.practiceState.collectAsStateWithLifecycle()
+    val prefill by viewModel.practicePrefill.collectAsStateWithLifecycle()
     val resources by viewModel.sharedResources.collectAsStateWithLifecycle()
     val syllabusInfo by viewModel.activeSyllabusInfo.collectAsStateWithLifecycle()
     val attempts by viewModel.practiceAttempts.collectAsStateWithLifecycle()
@@ -72,6 +76,15 @@ fun PracticeScreen(
     var selectedDifficulty by remember { mutableStateOf(DifficultyLevel.MEDIUM) }
     var questionCount by remember { mutableIntStateOf(5) }
     var selectedResourceId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(prefill) {
+        val p = prefill ?: return@LaunchedEffect
+        selectedSubject = p.subject
+        chapterText = p.chapter
+        topicText = p.topic
+        selectedResourceId = p.resourceId
+        viewModel.consumePracticePrefill()
+    }
 
     val publishedResources = resources.filter {
         it.publicationStatus == "PUBLISHED" &&
@@ -122,8 +135,71 @@ fun PracticeScreen(
             }
         }
 
-        // If active quiz is running
-        if (state.questions.isNotEmpty()) {
+        // If active quiz is running or completed
+        if (state.questions.isNotEmpty() && state.sessionCompleted) {
+            val total = state.questions.size
+            val correctCount = state.questions.indices.count { i ->
+                state.selectedAnswers[i] == state.questions[i].correctOptionIndex
+            }
+            val accuracy = if (total > 0) (correctCount * 100.0 / total) else 0.0
+            val weakTopics = state.questions.mapIndexedNotNull { i, q ->
+                if (state.selectedAnswers[i] != q.correctOptionIndex) q.topic.ifBlank { q.chapter } else null
+            }.distinct().take(6)
+
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Practice Session Saved",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Text(
+                            text = "$correctCount / $total Correct • ${"%.0f".format(accuracy)}% Accuracy",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        if (weakTopics.isNotEmpty()) {
+                            Text(
+                                text = "Revise: ${weakTopics.joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Button(
+                            onClick = { viewModel.resetPracticeSession() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("start_new_practice_set_button")
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Start New Practice Set")
+                        }
+                    }
+                }
+            }
+        } else if (state.questions.isNotEmpty()) {
             val currentQ = state.questions.getOrNull(state.currentIndex)
             if (currentQ != null) {
                 item {
@@ -403,11 +479,26 @@ fun PracticeScreen(
 
                         if (state.isLoading) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                Text(state.statusText.ifBlank { "Generating MCQs..." }, style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    Text(state.statusText.ifBlank { "Generating MCQs..." }, style = MaterialTheme.typography.bodySmall)
+                                }
+                                TextButton(
+                                    onClick = { viewModel.cancelPracticeGeneration() },
+                                    modifier = Modifier.testTag("cancel_practice_generation_button")
+                                ) {
+                                    Icon(Icons.Outlined.Cancel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Cancel")
+                                }
                             }
                         }
 

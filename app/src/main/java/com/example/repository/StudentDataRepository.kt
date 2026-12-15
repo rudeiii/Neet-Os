@@ -12,20 +12,27 @@ import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
 import com.example.model.AiUsageLog
 import com.example.model.Announcement
+import com.example.model.DifficultyLevel
+import com.example.model.NeetSubject
+import com.example.model.NeetTestType
 import com.example.model.PracticeAttempt
 import com.example.model.PracticeQuestion
+import com.example.model.ScheduleMode
 import com.example.model.ScheduleTaskItem
 import com.example.model.StudentProfile
 import com.example.model.StudySchedule
 import com.example.model.StudySession
 import com.example.model.TestAttempt
+import com.example.model.TimerMode
 import com.google.firebase.Firebase
+import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +47,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+data class FirebaseDiagnosticReport(
+    val authenticatedUid: String,
+    val readSucceeded: Boolean,
+    val writeSucceeded: Boolean,
+    val latencyMs: Long,
+    val summary: String
+)
+
 class StudentDataRepository(
     private val db: FirebaseFirestore,
     private val dao: NeetOsDao
@@ -53,18 +68,102 @@ class StudentDataRepository(
     fun todayDayKey(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
-    // --- Admin Verification (Backend-enforced via admins/{uid} or verified bootstrap email) ---
+    // --- Admin Verification (Backend-enforced via custom claim, admins/{uid}, or verified bootstrap email) ---
 
     suspend fun verifyIsAdmin(): Boolean {
         val user = auth.currentUser ?: return false
-        if (user.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified) {
-            return true
+        // 1. Check Firebase Auth custom claim `admin == true`
+        val hasCustomClaim = try {
+            val tokenResult = user.getIdToken(false).await()
+            tokenResult.claims["admin"] == true
+        } catch (_: Exception) {
+            false
         }
-        return try {
+        if (hasCustomClaim) return true
+
+        // 2. Check server-side trusted UID allowlist (`admins/{uid}`)
+        val inAllowlist = try {
             val doc = db.collection("admins").document(user.uid).get().await()
             doc.exists()
         } catch (_: Exception) {
             false
+        }
+        if (inAllowlist) return true
+
+        // 3. Verified Google-token bootstrap fallback (matched server-side in firestore.rules)
+        return user.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+    }
+
+    /**
+     * Performs a real 3-layer diagnostic check:
+     * 1) Firebase Auth ID token check
+     * 2) Firebase App Check token acquisition check
+     * 3) Source.SERVER Firestore read + non-destructive write + confirmation read against `users/{uid}`
+     */
+    suspend fun verifyFirestoreConnection(): Result<FirebaseDiagnosticReport> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val user = auth.currentUser
+                ?: throw IllegalStateException("Auth failed: no signed-in Firebase user.")
+            val uid = user.uid
+            val startMs = System.currentTimeMillis()
+
+            // Layer 1: Verify Firebase Auth ID token is active
+            user.getIdToken(false).await()
+
+            // Layer 2: Probe Firebase App Check (non-fatal for Firestore if unenforced, reported explicitly)
+            val appCheckStatus = try {
+                FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+                "App Check: OK"
+            } catch (acErr: Exception) {
+                if (acErr is CancellationException) throw acErr
+                val detail = acErr.localizedMessage?.take(100) ?: acErr.javaClass.simpleName
+                "App Check: FAILED ($detail)"
+            }
+
+            // Layer 3: Verify live Source.SERVER Firestore read + write round-trip
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+            val serverSnap = docRef.get(Source.SERVER).await()
+            if (!serverSnap.exists()) {
+                ensureOrUpdateProfile(
+                    StudentProfile(
+                        userId = uid,
+                        displayName = user.displayName?.ifBlank { "NEET Aspirant" } ?: "NEET Aspirant",
+                        email = user.email.orEmpty(),
+                        targetExamDate = "2027-05-02",
+                        dailyStudyHours = 8,
+                        sleepTime = "23:00",
+                        wakeUpTime = "06:00",
+                        coachingHours = 4,
+                        breakMinutes = 15,
+                        preferredSubject = "Balanced",
+                        selectedSyllabusType = "OFFICIAL",
+                        accountStatus = "ACTIVE",
+                        onboardingCompleted = false
+                    )
+                ).getOrThrow()
+            } else {
+                docRef.update(mapOf("updatedAt" to FieldValue.serverTimestamp())).await()
+            }
+
+            // Confirm write persisted on server
+            docRef.get(Source.SERVER).await()
+            val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            Result.success(
+                FirebaseDiagnosticReport(
+                    authenticatedUid = uid,
+                    readSucceeded = true,
+                    writeSucceeded = true,
+                    latencyMs = latencyMs,
+                    summary = "Auth: OK • Firestore read/write: OK (${latencyMs}ms) • $appCheckStatus"
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
         }
     }
 
@@ -387,36 +486,60 @@ class StudentDataRepository(
         var docPath = "users/unauthenticated"
         return try {
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid)
-            docPath = docRef.path
-            val existingSnap = docRef.get().await()
-
             val safeName = profile.displayName.trim().ifBlank {
                 auth.currentUser?.displayName ?: "NEET Aspirant"
             }.take(120)
+            val safeExamDate = profile.targetExamDate.trim().take(20).let {
+                if (it.length >= 8) it else "2027-05-02"
+            }
+            val safeSleepTime = profile.sleepTime.trim().take(10).let {
+                if (it.length >= 4) it else "23:00"
+            }
+            val safeWakeUpTime = profile.wakeUpTime.trim().take(10).let {
+                if (it.length >= 4) it else "06:00"
+            }
+            val safePreferredSubject = profile.preferredSubject.trim()
+                .takeIf { it in setOf("Physics", "Chemistry", "Biology", "Balanced") }
+                ?: "Balanced"
+            val safeSyllabusType = profile.selectedSyllabusType.trim()
+                .takeIf { it in setOf("OFFICIAL", "PERSONAL") }
+                ?: "OFFICIAL"
 
             val updatedProfile = profile.copy(
                 id = uid,
                 userId = uid,
                 displayName = safeName,
-                email = profile.email.ifBlank { auth.currentUser?.email.orEmpty() }
+                email = profile.email.ifBlank { auth.currentUser?.email.orEmpty() },
+                targetExamDate = safeExamDate,
+                dailyStudyHours = profile.dailyStudyHours.coerceIn(1, 18),
+                sleepTime = safeSleepTime,
+                wakeUpTime = safeWakeUpTime,
+                coachingHours = profile.coachingHours.coerceIn(0, 14),
+                breakMinutes = profile.breakMinutes.coerceIn(5, 120),
+                preferredSubject = safePreferredSubject,
+                selectedSyllabusType = safeSyllabusType
             )
+            // Always persist locally to Room first so offline edits never get lost.
             dao.upsertProfile(updatedProfile.toCacheEntity())
+
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+            val existingSnap = docRef.get().await()
 
             if (!existingSnap.exists()) {
                 val createPayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
                     "displayName" to safeName,
                     "email" to updatedProfile.email.take(200).ifBlank { null },
-                    "targetExamDate" to updatedProfile.targetExamDate.take(20),
-                    "dailyStudyHours" to updatedProfile.dailyStudyHours.coerceIn(1, 18),
-                    "sleepTime" to updatedProfile.sleepTime.take(10),
-                    "wakeUpTime" to updatedProfile.wakeUpTime.take(10),
-                    "coachingHours" to updatedProfile.coachingHours.coerceIn(0, 14),
-                    "breakMinutes" to updatedProfile.breakMinutes.coerceIn(5, 120),
-                    "preferredSubject" to updatedProfile.preferredSubject,
+                    "targetExamDate" to safeExamDate,
+                    "dailyStudyHours" to updatedProfile.dailyStudyHours,
+                    "sleepTime" to safeSleepTime,
+                    "wakeUpTime" to safeWakeUpTime,
+                    "coachingHours" to updatedProfile.coachingHours,
+                    "breakMinutes" to updatedProfile.breakMinutes,
+                    "preferredSubject" to safePreferredSubject,
                     "selectedSyllabusId" to updatedProfile.selectedSyllabusId.take(128).ifBlank { null },
-                    "selectedSyllabusType" to updatedProfile.selectedSyllabusType,
+                    "selectedSyllabusType" to safeSyllabusType,
                     "accountStatus" to "ACTIVE",
                     "onboardingCompleted" to updatedProfile.onboardingCompleted,
                     "totalStudyMinutes" to updatedProfile.totalStudyMinutes.coerceAtLeast(0),
@@ -431,15 +554,15 @@ class StudentDataRepository(
                 val updatePayload = mutableMapOf<String, Any?>(
                     "displayName" to safeName,
                     "email" to updatedProfile.email.take(200).ifBlank { null },
-                    "targetExamDate" to updatedProfile.targetExamDate.take(20),
-                    "dailyStudyHours" to updatedProfile.dailyStudyHours.coerceIn(1, 18),
-                    "sleepTime" to updatedProfile.sleepTime.take(10),
-                    "wakeUpTime" to updatedProfile.wakeUpTime.take(10),
-                    "coachingHours" to updatedProfile.coachingHours.coerceIn(0, 14),
-                    "breakMinutes" to updatedProfile.breakMinutes.coerceIn(5, 120),
-                    "preferredSubject" to updatedProfile.preferredSubject,
+                    "targetExamDate" to safeExamDate,
+                    "dailyStudyHours" to updatedProfile.dailyStudyHours,
+                    "sleepTime" to safeSleepTime,
+                    "wakeUpTime" to safeWakeUpTime,
+                    "coachingHours" to updatedProfile.coachingHours,
+                    "breakMinutes" to updatedProfile.breakMinutes,
+                    "preferredSubject" to safePreferredSubject,
                     "selectedSyllabusId" to updatedProfile.selectedSyllabusId.take(128).ifBlank { null },
-                    "selectedSyllabusType" to updatedProfile.selectedSyllabusType,
+                    "selectedSyllabusType" to safeSyllabusType,
                     "onboardingCompleted" to updatedProfile.onboardingCompleted,
                     "totalStudyMinutes" to updatedProfile.totalStudyMinutes.coerceAtLeast(0),
                     "completedChaptersCount" to updatedProfile.completedChaptersCount.coerceAtLeast(0),
@@ -465,18 +588,29 @@ class StudentDataRepository(
         return try {
             val uid = requireUserId()
             val docId = "sched_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            val withId = schedule.copy(id = docId, userId = uid)
+            val safeMode = ScheduleMode.safeValueOf(schedule.mode).name
+            val safeTitle = schedule.title.trim().take(200).let {
+                if (it.length >= 2) it else "NEET Study Plan"
+            }
+            val safeSyllabusId = schedule.syllabusId.trim().take(128).ifBlank { "default" }
+            val withId = schedule.copy(
+                id = docId,
+                userId = uid,
+                mode = safeMode,
+                title = safeTitle,
+                syllabusId = safeSyllabusId
+            )
             dao.upsertSchedule(withId.toCacheEntity())
 
             val docRef = db.collection("users").document(uid).collection("schedules").document(docId)
             docPath = docRef.path
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
-                "mode" to schedule.mode,
-                "title" to schedule.title.take(200),
-                "summary" to schedule.summary.take(2000).ifBlank { null },
-                "syllabusId" to schedule.syllabusId.take(128).ifBlank { "default" },
-                "syllabusVersion" to schedule.syllabusVersion.take(60).ifBlank { null },
+                "mode" to safeMode,
+                "title" to safeTitle,
+                "summary" to schedule.summary.trim().take(2000).ifBlank { null },
+                "syllabusId" to safeSyllabusId,
+                "syllabusVersion" to schedule.syllabusVersion.trim().take(60).ifBlank { null },
                 "items" to JsonMappers.scheduleItemsToFirestoreList(schedule.items.take(300)),
                 "milestones" to schedule.milestones.take(60),
                 "active" to true,
@@ -531,6 +665,8 @@ class StudentDataRepository(
         var docPath = "users/unauthenticated/studySessions"
         return try {
             val uid = requireUserId()
+            val safeMode = TimerMode.safeValueOf(mode).name
+            val safeSubject = NeetSubject.fromName(subject).displayName
             val safeDuration = durationMinutes.coerceIn(1, 720)
             val dayKey = todayDayKey()
             val docId = "sess_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -539,9 +675,9 @@ class StudentDataRepository(
                 CachedStudySessionEntity(
                     id = docId,
                     userId = uid,
-                    mode = mode,
-                    subject = subject,
-                    chapter = chapter,
+                    mode = safeMode,
+                    subject = safeSubject,
+                    chapter = chapter.trim().take(200),
                     durationMinutes = safeDuration,
                     dayKey = dayKey,
                     createdAtMs = System.currentTimeMillis()
@@ -552,8 +688,8 @@ class StudentDataRepository(
             docPath = docRef.path
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
-                "mode" to mode,
-                "subject" to subject,
+                "mode" to safeMode,
+                "subject" to safeSubject,
                 "chapter" to chapter.trim().take(200).ifBlank { null },
                 "durationMinutes" to safeDuration,
                 "dayKey" to dayKey,
@@ -572,7 +708,9 @@ class StudentDataRepository(
     // --- Cached Questions & Practice Attempts ---
 
     suspend fun getCachedQuestionSet(cacheKey: String): List<PracticeQuestion>? {
-        val entity = dao.getCachedQuestionSet(cacheKey) ?: return null
+        val uid = auth.currentUser?.uid ?: return null
+        val scopedKey = "${uid}_$cacheKey"
+        val entity = dao.getCachedQuestionSet(uid, scopedKey) ?: return null
         val questions = JsonMappers.questionsFromJson(entity.questionsJson)
         return questions.ifEmpty { null }
     }
@@ -587,9 +725,10 @@ class StudentDataRepository(
         questions: List<PracticeQuestion>
     ) {
         val uid = auth.currentUser?.uid ?: return
+        val scopedKey = "${uid}_$cacheKey"
         dao.upsertQuestionSet(
             CachedQuestionSetEntity(
-                cacheKey = cacheKey,
+                cacheKey = scopedKey,
                 userId = uid,
                 subject = subject,
                 chapter = chapter,
@@ -602,26 +741,55 @@ class StudentDataRepository(
         )
     }
 
+    suspend fun syncProfileActivityCounters(
+        totalStudyMinutes: Int,
+        completedChaptersCount: Int,
+        totalTestsTaken: Int,
+        averageAccuracy: Double
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        val path = "users/$uid"
+        try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "totalStudyMinutes" to totalStudyMinutes.coerceAtLeast(0),
+                    "completedChaptersCount" to completedChaptersCount.coerceAtLeast(0),
+                    "totalTestsTaken" to totalTestsTaken.coerceAtLeast(0),
+                    "averageAccuracy" to averageAccuracy.coerceIn(0.0, 100.0),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+        }
+    }
+
     suspend fun recordPracticeAttempt(attempt: PracticeAttempt): Result<String> {
         var docPath = "users/unauthenticated/practiceAttempts"
         return try {
             val uid = requireUserId()
             val docId = "prac_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val safeSubject = NeetSubject.fromName(attempt.subject).displayName
+            val safeChapter = attempt.chapter.trim().take(200).ifBlank { "$safeSubject Practice" }
+            val safeDifficulty = DifficultyLevel.safeValueOf(attempt.difficulty).name
+            val safeTotal = attempt.totalQuestions.coerceIn(1, 200)
 
             dao.upsertPracticeAttempt(
                 CachedPracticeAttemptEntity(
                     id = docId,
                     userId = uid,
-                    subject = attempt.subject,
-                    chapter = attempt.chapter,
-                    topic = attempt.topic,
-                    difficulty = attempt.difficulty,
+                    subject = safeSubject,
+                    chapter = safeChapter,
+                    topic = attempt.topic.trim().take(200),
+                    difficulty = safeDifficulty,
                     sourceResourceId = attempt.sourceResourceId,
-                    totalQuestions = attempt.totalQuestions,
-                    correctCount = attempt.correctCount,
-                    incorrectCount = attempt.incorrectCount,
-                    accuracyPercent = attempt.accuracyPercent,
-                    durationSeconds = attempt.durationSeconds,
+                    totalQuestions = safeTotal,
+                    correctCount = attempt.correctCount.coerceIn(0, safeTotal),
+                    incorrectCount = attempt.incorrectCount.coerceIn(0, safeTotal),
+                    accuracyPercent = attempt.accuracyPercent.coerceIn(0.0, 100.0),
+                    durationSeconds = attempt.durationSeconds.coerceIn(0, 86400),
                     weakTopicsJson = JsonMappers.stringListToJson(attempt.weakTopics),
                     createdAtMs = System.currentTimeMillis()
                 )
@@ -631,14 +799,14 @@ class StudentDataRepository(
             docPath = docRef.path
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
-                "subject" to attempt.subject,
-                "chapter" to attempt.chapter.take(200),
-                "topic" to attempt.topic.take(200).ifBlank { null },
-                "difficulty" to attempt.difficulty,
-                "sourceResourceId" to attempt.sourceResourceId.take(128).ifBlank { null },
-                "totalQuestions" to attempt.totalQuestions.coerceIn(1, 200),
-                "correctCount" to attempt.correctCount.coerceIn(0, attempt.totalQuestions),
-                "incorrectCount" to attempt.incorrectCount.coerceIn(0, attempt.totalQuestions),
+                "subject" to safeSubject,
+                "chapter" to safeChapter,
+                "topic" to attempt.topic.trim().take(200).ifBlank { null },
+                "difficulty" to safeDifficulty,
+                "sourceResourceId" to attempt.sourceResourceId.trim().take(128).ifBlank { null },
+                "totalQuestions" to safeTotal,
+                "correctCount" to attempt.correctCount.coerceIn(0, safeTotal),
+                "incorrectCount" to attempt.incorrectCount.coerceIn(0, safeTotal),
                 "accuracyPercent" to attempt.accuracyPercent.coerceIn(0.0, 100.0),
                 "durationSeconds" to attempt.durationSeconds.coerceIn(0, 86400),
                 "weakTopics" to attempt.weakTopics.take(30),
@@ -661,23 +829,30 @@ class StudentDataRepository(
         return try {
             val uid = requireUserId()
             val docId = "test_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val safeTestType = NeetTestType.safeValueOf(attempt.testType).name
+            val safeTitle = attempt.title.trim().take(200).let {
+                if (it.length >= 2) it else "NEET Mock Test"
+            }
+            val safeTotal = attempt.totalQuestions.coerceIn(1, 200)
+            val safeMaxMarks = attempt.maxMarks.coerceIn(1.0, 1000.0)
+            val safeMarksObtained = attempt.marksObtained.coerceIn(-200.0, 1000.0)
 
             dao.upsertTestAttempt(
                 CachedTestAttemptEntity(
                     id = docId,
                     userId = uid,
-                    testType = attempt.testType,
-                    title = attempt.title,
+                    testType = safeTestType,
+                    title = safeTitle,
                     subject = attempt.subject,
                     chapter = attempt.chapter,
-                    totalQuestions = attempt.totalQuestions,
-                    correctCount = attempt.correctCount,
-                    incorrectCount = attempt.incorrectCount,
-                    unattemptedCount = attempt.unattemptedCount,
-                    marksObtained = attempt.marksObtained,
-                    maxMarks = attempt.maxMarks,
-                    accuracyPercent = attempt.accuracyPercent,
-                    durationSeconds = attempt.durationSeconds,
+                    totalQuestions = safeTotal,
+                    correctCount = attempt.correctCount.coerceIn(0, safeTotal),
+                    incorrectCount = attempt.incorrectCount.coerceIn(0, safeTotal),
+                    unattemptedCount = attempt.unattemptedCount.coerceIn(0, safeTotal),
+                    marksObtained = safeMarksObtained,
+                    maxMarks = safeMaxMarks,
+                    accuracyPercent = attempt.accuracyPercent.coerceIn(0.0, 100.0),
+                    durationSeconds = attempt.durationSeconds.coerceIn(0, 86400),
                     subjectBreakdownJson = JsonMappers.doubleMapToJson(attempt.subjectBreakdown),
                     weakTopicsJson = JsonMappers.stringListToJson(attempt.weakTopics),
                     createdAtMs = System.currentTimeMillis()
@@ -688,18 +863,18 @@ class StudentDataRepository(
             docPath = docRef.path
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
-                "testType" to attempt.testType,
-                "title" to attempt.title.take(200),
-                "subject" to attempt.subject.take(60).ifBlank { null },
-                "chapter" to attempt.chapter.take(200).ifBlank { null },
-                "totalQuestions" to attempt.totalQuestions.coerceIn(1, 200),
-                "correctCount" to attempt.correctCount.coerceIn(0, attempt.totalQuestions),
-                "incorrectCount" to attempt.incorrectCount.coerceIn(0, attempt.totalQuestions),
-                "unattemptedCount" to attempt.unattemptedCount.coerceIn(0, attempt.totalQuestions),
-                "marksObtained" to attempt.marksObtained,
-                "maxMarks" to attempt.maxMarks.coerceAtLeast(1.0),
-                "positiveMarks" to attempt.positiveMarks,
-                "negativeMarks" to attempt.negativeMarks,
+                "testType" to safeTestType,
+                "title" to safeTitle,
+                "subject" to attempt.subject.trim().take(60).ifBlank { null },
+                "chapter" to attempt.chapter.trim().take(200).ifBlank { null },
+                "totalQuestions" to safeTotal,
+                "correctCount" to attempt.correctCount.coerceIn(0, safeTotal),
+                "incorrectCount" to attempt.incorrectCount.coerceIn(0, safeTotal),
+                "unattemptedCount" to attempt.unattemptedCount.coerceIn(0, safeTotal),
+                "marksObtained" to safeMarksObtained,
+                "maxMarks" to safeMaxMarks,
+                "positiveMarks" to attempt.positiveMarks.coerceIn(0.0, 10.0),
+                "negativeMarks" to attempt.negativeMarks.coerceIn(0.0, 5.0),
                 "accuracyPercent" to attempt.accuracyPercent.coerceIn(0.0, 100.0),
                 "durationSeconds" to attempt.durationSeconds.coerceIn(0, 86400),
                 "configuredMinutes" to attempt.configuredMinutes.coerceIn(1, 360),
@@ -817,10 +992,11 @@ class StudentDataRepository(
             val docId = "ann_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val docRef = db.collection("announcements").document(docId)
             path = docRef.path
+            val safePriority = if (priority in setOf("NORMAL", "IMPORTANT", "URGENT")) priority else "NORMAL"
             val payload = mapOf(
                 "title" to title.trim(),
                 "message" to message.trim(),
-                "priority" to priority,
+                "priority" to safePriority,
                 "publicationStatus" to "PUBLISHED",
                 "adminId" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),

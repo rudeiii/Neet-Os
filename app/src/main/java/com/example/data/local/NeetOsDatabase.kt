@@ -18,7 +18,7 @@ import androidx.room.RoomDatabase
         CachedResourceChunkEntity::class,
         CachedStudentProfileEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class NeetOsDatabase : RoomDatabase() {

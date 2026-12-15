@@ -28,16 +28,17 @@ data class PersistedTimerState(
 class UserPreferencesRepository(private val context: Context) {
 
     private fun themeKey(uid: String) = stringPreferencesKey("theme_pref_$uid")
-    private val lastActiveUidKey = stringPreferencesKey("last_active_uid")
-    private val recentResourceIdsKey = stringPreferencesKey("recent_resource_ids")
+    private fun recentResourceIdsKey(uid: String) = stringPreferencesKey("recent_resource_ids_$uid")
 
-    private val timerRunningKey = booleanPreferencesKey("timer_running")
-    private val timerModeKey = stringPreferencesKey("timer_mode")
-    private val timerSubjectKey = stringPreferencesKey("timer_subject")
-    private val timerChapterKey = stringPreferencesKey("timer_chapter")
-    private val timerTargetSecKey = intPreferencesKey("timer_target_sec")
-    private val timerAccumulatedSecKey = intPreferencesKey("timer_accumulated_sec")
-    private val timerStartedAtKey = longPreferencesKey("timer_started_at")
+    private fun timerRunningKey(uid: String) = booleanPreferencesKey("timer_running_$uid")
+    private fun timerModeKey(uid: String) = stringPreferencesKey("timer_mode_$uid")
+    private fun timerSubjectKey(uid: String) = stringPreferencesKey("timer_subject_$uid")
+    private fun timerChapterKey(uid: String) = stringPreferencesKey("timer_chapter_$uid")
+    private fun timerTargetSecKey(uid: String) = intPreferencesKey("timer_target_sec_$uid")
+    private fun timerAccumulatedSecKey(uid: String) = intPreferencesKey("timer_accumulated_sec_$uid")
+    private fun timerStartedAtKey(uid: String) = longPreferencesKey("timer_started_at_$uid")
+
+    private val lastActiveUidKey = stringPreferencesKey("last_active_uid")
 
     fun observeThemePreference(uid: String?): Flow<ThemePreference> =
         context.neetOsDataStore.data.map { prefs ->
@@ -60,47 +61,48 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    fun observeRecentResourceIds(): Flow<List<String>> =
+    fun observeRecentResourceIds(uid: String): Flow<List<String>> =
         context.neetOsDataStore.data.map { prefs ->
-            prefs[recentResourceIdsKey]
+            prefs[recentResourceIdsKey(uid)]
                 ?.split(",")
                 ?.filter { it.isNotBlank() }
                 ?: emptyList()
         }
 
-    suspend fun recordRecentResource(resourceId: String) {
+    suspend fun recordRecentResource(uid: String, resourceId: String) {
         context.neetOsDataStore.edit { prefs ->
-            val current = prefs[recentResourceIdsKey]
+            val key = recentResourceIdsKey(uid)
+            val current = prefs[key]
                 ?.split(",")
                 ?.filter { it.isNotBlank() && it != resourceId }
                 .orEmpty()
             val updated = (listOf(resourceId) + current).take(12)
-            prefs[recentResourceIdsKey] = updated.joinToString(",")
+            prefs[key] = updated.joinToString(",")
         }
     }
 
-    fun observeTimerState(): Flow<PersistedTimerState> =
+    fun observeTimerState(uid: String): Flow<PersistedTimerState> =
         context.neetOsDataStore.data.map { prefs ->
             PersistedTimerState(
-                running = prefs[timerRunningKey] ?: false,
-                mode = prefs[timerModeKey] ?: "POMODORO",
-                subject = prefs[timerSubjectKey] ?: "Biology",
-                chapter = prefs[timerChapterKey] ?: "",
-                targetDurationSeconds = prefs[timerTargetSecKey] ?: (25 * 60),
-                accumulatedSeconds = prefs[timerAccumulatedSecKey] ?: 0,
-                startedAtEpochMs = prefs[timerStartedAtKey] ?: 0L
+                running = prefs[timerRunningKey(uid)] ?: false,
+                mode = prefs[timerModeKey(uid)] ?: "POMODORO",
+                subject = prefs[timerSubjectKey(uid)] ?: "Biology",
+                chapter = prefs[timerChapterKey(uid)] ?: "",
+                targetDurationSeconds = prefs[timerTargetSecKey(uid)] ?: (25 * 60),
+                accumulatedSeconds = prefs[timerAccumulatedSecKey(uid)] ?: 0,
+                startedAtEpochMs = prefs[timerStartedAtKey(uid)] ?: 0L
             )
         }
 
-    suspend fun saveTimerState(state: PersistedTimerState) {
+    suspend fun saveTimerState(uid: String, state: PersistedTimerState) {
         context.neetOsDataStore.edit { prefs ->
-            prefs[timerRunningKey] = state.running
-            prefs[timerModeKey] = state.mode
-            prefs[timerSubjectKey] = state.subject
-            prefs[timerChapterKey] = state.chapter
-            prefs[timerTargetSecKey] = state.targetDurationSeconds
-            prefs[timerAccumulatedSecKey] = state.accumulatedSeconds
-            prefs[timerStartedAtKey] = state.startedAtEpochMs
+            prefs[timerRunningKey(uid)] = state.running
+            prefs[timerModeKey(uid)] = state.mode
+            prefs[timerSubjectKey(uid)] = state.subject
+            prefs[timerChapterKey(uid)] = state.chapter
+            prefs[timerTargetSecKey(uid)] = state.targetDurationSeconds
+            prefs[timerAccumulatedSecKey(uid)] = state.accumulatedSeconds
+            prefs[timerStartedAtKey(uid)] = state.startedAtEpochMs
         }
     }
 }

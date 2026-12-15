@@ -67,17 +67,35 @@ class AdminViewModel(
     private fun observeAdminStreams() {
         viewModelScope.launch {
             deps.officialSyllabusRepository.syncAllOfficialSyllabiForAdmin()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    _adminMessage.value = StudentUiMessage(
+                        friendlyErrorMessage(e, "Failed to sync official syllabi from Firestore."),
+                        isError = true
+                    )
+                }
                 .collect { _officialSyllabi.value = it }
         }
         viewModelScope.launch {
             deps.sharedResourcesRepository.syncAllResourcesForAdmin()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    _adminMessage.value = StudentUiMessage(
+                        friendlyErrorMessage(e, "Failed to sync shared resources from Firestore."),
+                        isError = true
+                    )
+                }
                 .collect { _sharedResources.value = it }
         }
         viewModelScope.launch {
             deps.studentDataRepository.syncPublishedAnnouncements()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    _adminMessage.value = StudentUiMessage(
+                        friendlyErrorMessage(e, "Failed to sync announcements from Firestore."),
+                        isError = true
+                    )
+                }
                 .collect { _announcements.value = it }
         }
     }
@@ -89,8 +107,26 @@ class AdminViewModel(
     fun refreshStudentsAndTelemetry() {
         viewModelScope.launch {
             _loadingOverview.value = true
-            deps.studentDataRepository.fetchAllStudentsForAdmin().onSuccess { _students.value = it }
-            deps.studentDataRepository.fetchAiUsageLogsForAdmin().onSuccess { _aiUsageLogs.value = it }
+            val studentsRes = deps.studentDataRepository.fetchAllStudentsForAdmin()
+            studentsRes
+                .onSuccess { _students.value = it }
+                .onFailure {
+                    _adminMessage.value = StudentUiMessage(
+                        friendlyErrorMessage(it, "Could not load registered students."),
+                        isError = true
+                    )
+                }
+            val logsRes = deps.studentDataRepository.fetchAiUsageLogsForAdmin()
+            logsRes
+                .onSuccess { _aiUsageLogs.value = it }
+                .onFailure {
+                    if (studentsRes.isSuccess) {
+                        _adminMessage.value = StudentUiMessage(
+                            friendlyErrorMessage(it, "Could not load AI usage logs."),
+                            isError = true
+                        )
+                    }
+                }
             _loadingOverview.value = false
         }
     }
@@ -154,6 +190,34 @@ class AdminViewModel(
             } catch (e: Exception) {
                 _adminMessage.value = StudentUiMessage(e.message ?: "Failed to read syllabus file.", true)
             }
+        }
+    }
+
+    fun updateOfficialSyllabus(
+        syllabusId: String,
+        title: String,
+        academicYear: String,
+        version: String,
+        chapters: List<SyllabusChapter>,
+        publicationStatus: String
+    ) {
+        viewModelScope.launch {
+            if (chapters.isEmpty()) {
+                _adminMessage.value = StudentUiMessage("Syllabus must contain at least one chapter.", true)
+                return@launch
+            }
+            val res = deps.officialSyllabusRepository.updateOfficialSyllabus(
+                syllabusId = syllabusId,
+                title = title,
+                academicYear = academicYear,
+                version = version,
+                chapters = chapters,
+                publicationStatus = publicationStatus
+            )
+            res.fold(
+                onSuccess = { _adminMessage.value = StudentUiMessage("Official syllabus updated ($version).") },
+                onFailure = { _adminMessage.value = StudentUiMessage(friendlyErrorMessage(it, "Failed to update official syllabus."), true) }
+            )
         }
     }
 

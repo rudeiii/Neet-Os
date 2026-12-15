@@ -413,3 +413,183 @@ test("Students can log own AI usage; only admins can view all students' AI usage
   // Admin can list all AI usage logs
   await assertSucceeds(adminDb.collection("aiUsageLogs").get());
 });
+
+// --- 6. CUSTOM CLAIM & SERVER-SIDE UID ALLOWLIST ADMIN AUTHORIZATION ---
+
+test("Firebase custom claim admin=true and server-side /admins/{uid} allowlist grant admin access without bootstrap email", async () => {
+  const claimAdminUid = "claim_admin_777";
+  const allowlistAdminUid = "allowlist_admin_888";
+
+  // Seed server-side UID allowlist entry directly (client writes to /admins are forbidden)
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("admins").doc(allowlistAdminUid).set({
+      role: "ADMIN",
+      grantedAt: pastDate(5000),
+    });
+  });
+
+  // 1) Custom claim { admin: true } works regardless of email
+  const claimAdminDb = testEnv.authenticatedContext(claimAdminUid, {
+    email: "other-admin@example.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+
+  await assertSucceeds(
+    claimAdminDb.collection("officialSyllabi").doc("syl_claim_1").set({
+      title: "NEET UG Custom Claim Syllabus",
+      academicYear: "2026-27",
+      version: "v2.0",
+      publicationStatus: "PUBLISHED",
+      chapters: [{ id: "bio_1", subject: "Biology", chapterName: "Genetics" }],
+      createdBy: claimAdminUid,
+      publishedAt: pastDate(1000),
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 2) Server-side /admins/{uid} allowlist works regardless of email or custom claim
+  const allowlistAdminDb = testEnv.authenticatedContext(allowlistAdminUid, {
+    email: "allowlist-admin@example.com",
+    email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(
+    allowlistAdminDb.collection("announcements").doc("ann_allow_1").set({
+      title: "Mock Test Schedule Updated",
+      message: "Full NEET Biology and Physics revision starts Monday.",
+      priority: "URGENT",
+      publicationStatus: "PUBLISHED",
+      adminId: allowlistAdminUid,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 3) Regular student cannot spoof admin: false or write announcements
+  const fakeClaimStudentDb = testEnv.authenticatedContext(STUDENT_A, {
+    email: "student@example.com",
+    email_verified: true,
+    admin: false,
+  }).firestore();
+
+  await assertFails(
+    fakeClaimStudentDb.collection("announcements").doc("ann_spoof").set({
+      title: "Fake Notice",
+      message: "Unauthorized announcement attempt.",
+      priority: "NORMAL",
+      publicationStatus: "PUBLISHED",
+      adminId: STUDENT_A,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+// --- 7. ANNOUNCEMENT PRIORITY SCHEMA VALIDATION ---
+
+test("Announcements accept NORMAL, IMPORTANT, URGENT and reject invalid HIGH priority", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const studentDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+
+  for (const priority of ["NORMAL", "IMPORTANT", "URGENT"]) {
+    await assertSucceeds(
+      adminDb.collection("announcements").doc(`ann_${priority}`).set({
+        title: `Notice ${priority}`,
+        message: "Official NEET exam preparation update.",
+        priority,
+        publicationStatus: "PUBLISHED",
+        adminId: ADMIN_UID,
+        createdAt: pastDate(2000),
+        updatedAt: pastDate(1000),
+      })
+    );
+  }
+
+  // Invalid priority "HIGH" MUST be rejected by rules
+  await assertFails(
+    adminDb.collection("announcements").doc("ann_invalid_high").set({
+      title: "Invalid Priority Notice",
+      message: "Should fail schema validation.",
+      priority: "HIGH",
+      publicationStatus: "PUBLISHED",
+      adminId: ADMIN_UID,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Student can list PUBLISHED announcements
+  await assertSucceeds(
+    studentDb.collection("announcements").where("publicationStatus", "==", "PUBLISHED").get()
+  );
+});
+
+// --- 8. AUTHENTICATED CONNECTION ROUND-TRIP & PROFILE SCHEMA VALIDATION ---
+
+test("Authenticated student profile read/write/touch round-trip succeeds and invalid short fields are rejected", async () => {
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+
+  const created = pastDate(5000);
+  const profileRef = aliceDb.collection("users").doc(STUDENT_A);
+
+  // Invalid short targetExamDate (<8 chars) MUST be rejected by rules
+  await assertFails(
+    profileRef.set({
+      userId: STUDENT_A,
+      displayName: "Alice",
+      email: "alice@example.com",
+      targetExamDate: "2027",
+      dailyStudyHours: 8,
+      sleepTime: "23:00",
+      wakeUpTime: "06:00",
+      coachingHours: 4,
+      breakMinutes: 15,
+      preferredSubject: "Balanced",
+      selectedSyllabusType: "OFFICIAL",
+      accountStatus: "ACTIVE",
+      onboardingCompleted: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid create -> read -> updatedAt-only connectivity touch -> read succeeds
+  await assertSucceeds(
+    profileRef.set({
+      userId: STUDENT_A,
+      displayName: "Alice",
+      email: "alice@example.com",
+      targetExamDate: "2027-05-02",
+      dailyStudyHours: 8,
+      sleepTime: "23:00",
+      wakeUpTime: "06:00",
+      coachingHours: 4,
+      breakMinutes: 15,
+      preferredSubject: "Balanced",
+      selectedSyllabusType: "OFFICIAL",
+      accountStatus: "ACTIVE",
+      onboardingCompleted: false,
+      totalStudyMinutes: 0,
+      completedChaptersCount: 0,
+      totalTestsTaken: 0,
+      averageAccuracy: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(profileRef.get());
+  await assertSucceeds(profileRef.update({ updatedAt: pastDate(500) }));
+  await assertSucceeds(profileRef.get());
+});
+
+

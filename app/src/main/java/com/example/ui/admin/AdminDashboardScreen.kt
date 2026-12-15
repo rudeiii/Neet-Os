@@ -356,7 +356,7 @@ private fun AdminNoticesTab(adminViewModel: AdminViewModel) {
                             .testTag("admin_notice_message_input")
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("NORMAL", "HIGH").forEach { p ->
+                        listOf("NORMAL", "IMPORTANT", "URGENT").forEach { p ->
                             FilterChip(
                                 selected = priority == p,
                                 onClick = { priority = p },

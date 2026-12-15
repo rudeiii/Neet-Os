@@ -26,6 +26,12 @@ interface NeetOsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyllabi(items: List<CachedSyllabusEntity>)
 
+    @Query("DELETE FROM cached_syllabi WHERE isOfficial = 1")
+    suspend fun clearOfficialSyllabi()
+
+    @Query("DELETE FROM cached_syllabi WHERE isOfficial = 1 AND id NOT IN (:activeIds)")
+    suspend fun deleteOfficialSyllabiNotIn(activeIds: List<String>)
+
     @Query("DELETE FROM cached_syllabi WHERE id = :id")
     suspend fun deleteSyllabusById(id: String)
 
@@ -62,12 +68,12 @@ interface NeetOsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStudySession(item: CachedStudySessionEntity)
 
-    // --- Cached Question Sets ---
+    // --- Cached Question Sets (Strictly Scoped per User UID) ---
     @Query("SELECT * FROM cached_question_sets WHERE userId = :uid ORDER BY createdAtMs DESC")
     fun observeCachedQuestionSets(uid: String): Flow<List<CachedQuestionSetEntity>>
 
-    @Query("SELECT * FROM cached_question_sets WHERE cacheKey = :cacheKey LIMIT 1")
-    suspend fun getCachedQuestionSet(cacheKey: String): CachedQuestionSetEntity?
+    @Query("SELECT * FROM cached_question_sets WHERE userId = :uid AND cacheKey = :cacheKey LIMIT 1")
+    suspend fun getCachedQuestionSet(uid: String, cacheKey: String): CachedQuestionSetEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQuestionSet(item: CachedQuestionSetEntity)
@@ -98,6 +104,12 @@ interface NeetOsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSharedResources(items: List<CachedSharedResourceEntity>)
+
+    @Query("DELETE FROM cached_shared_resources")
+    suspend fun clearSharedResources()
+
+    @Query("DELETE FROM cached_shared_resources WHERE id NOT IN (:activeIds)")
+    suspend fun deleteSharedResourcesNotIn(activeIds: List<String>)
 
     @Query("DELETE FROM cached_shared_resources WHERE id = :resourceId")
     suspend fun deleteSharedResourceById(resourceId: String)

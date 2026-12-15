@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LibraryBooks
@@ -37,10 +39,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.ChapterPriority
 import com.example.model.DifficultyLevel
+import com.example.model.NeetStandardSyllabusPreset
 import com.example.model.NeetSubject
 import com.example.model.ResourceType
 import com.example.model.SyllabusChapter
@@ -68,6 +73,8 @@ import com.example.viewmodel.AdminViewModel
 fun AdminSyllabiTab(adminViewModel: AdminViewModel) {
     val syllabi by adminViewModel.officialSyllabi.collectAsStateWithLifecycle()
 
+    var editingSyllabusId by remember { mutableStateOf<String?>(null) }
+    var editingStatus by remember { mutableStateOf("DRAFT") }
     var title by remember { mutableStateOf("NEET UG Official Syllabus") }
     var academicYear by remember { mutableStateOf("2026-27") }
     var version by remember { mutableStateOf("v1.0") }
@@ -151,6 +158,24 @@ fun AdminSyllabiTab(adminViewModel: AdminViewModel) {
                         Text("Upload Official Syllabus PDF / TXT")
                     }
 
+                    OutlinedButton(
+                        onClick = {
+                            val presetChapters = NeetStandardSyllabusPreset.buildChapters()
+                            title = NeetStandardSyllabusPreset.DEFAULT_TITLE
+                            academicYear = NeetStandardSyllabusPreset.DEFAULT_ACADEMIC_YEAR
+                            sourceDocName = "Standard NTA/NMC NEET UG Preset"
+                            draftChapters.clear()
+                            draftChapters.addAll(presetChapters)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_load_standard_neet_syllabus_button")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Load Standard NTA NEET UG Syllabus (72 Chapters)")
+                    }
+
                     Text("Add Chapter Manually", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NeetSubject.entries.forEach { subj ->
@@ -231,51 +256,130 @@ fun AdminSyllabiTab(adminViewModel: AdminViewModel) {
                     }
 
                     if (draftChapters.isNotEmpty()) {
-                        Text(
-                            text = "Draft Chapters Preview (${draftChapters.size}): " +
-                                draftChapters.take(5).joinToString(", ") { "${it.subject}: ${it.chapterName}" } +
-                                if (draftChapters.size > 5) " ..." else "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        val phyCount = draftChapters.count { it.subject.equals("Physics", ignoreCase = true) }
+                        val chemCount = draftChapters.count { it.subject.equals("Chemistry", ignoreCase = true) }
+                        val bioCount = draftChapters.count { it.subject.equals("Biology", ignoreCase = true) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Draft (${draftChapters.size}): Phy $phyCount • Chem $chemCount • Bio $bioCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            TextButton(onClick = { draftChapters.clear() }) {
+                                Text("Clear All")
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(draftChapters.take(25), key = { "${it.id}_${it.chapterName}" }) { ch ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${ch.subject.take(3)}: ${ch.chapterName}",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                        IconButton(
+                                            onClick = { draftChapters.remove(ch) }
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = "Remove ${ch.chapterName}"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (draftChapters.size > 25) {
+                            Text(
+                                text = "+ ${draftChapters.size - 25} more chapters ready to save/publish.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                adminViewModel.createOfficialSyllabus(
-                                    title = title.trim(),
-                                    academicYear = academicYear.trim(),
-                                    version = version.trim(),
-                                    sourceDocName = sourceDocName,
-                                    chapters = draftChapters.toList(),
-                                    publishImmediately = false
-                                )
-                                draftChapters.clear()
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Save Draft")
+                    if (editingSyllabusId != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    editingSyllabusId = null
+                                    draftChapters.clear()
+                                    title = "NEET UG Official Syllabus"
+                                    version = "v1.0"
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Cancel Edit")
+                            }
+                            Button(
+                                onClick = {
+                                    adminViewModel.updateOfficialSyllabus(
+                                        syllabusId = editingSyllabusId!!,
+                                        title = title.trim(),
+                                        academicYear = academicYear.trim(),
+                                        version = version.trim(),
+                                        chapters = draftChapters.toList(),
+                                        publicationStatus = editingStatus
+                                    )
+                                    editingSyllabusId = null
+                                    draftChapters.clear()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_save_edited_syllabus_button")
+                            ) {
+                                Text("Save Changes")
+                            }
                         }
-                        Button(
-                            onClick = {
-                                adminViewModel.createOfficialSyllabus(
-                                    title = title.trim(),
-                                    academicYear = academicYear.trim(),
-                                    version = version.trim(),
-                                    sourceDocName = sourceDocName,
-                                    chapters = draftChapters.toList(),
-                                    publishImmediately = true
-                                )
-                                draftChapters.clear()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("admin_publish_syllabus_button")
-                        ) {
-                            Icon(Icons.Outlined.Publish, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Publish Live")
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    adminViewModel.createOfficialSyllabus(
+                                        title = title.trim(),
+                                        academicYear = academicYear.trim(),
+                                        version = version.trim(),
+                                        sourceDocName = sourceDocName,
+                                        chapters = draftChapters.toList(),
+                                        publishImmediately = false
+                                    )
+                                    draftChapters.clear()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Save Draft")
+                            }
+                            Button(
+                                onClick = {
+                                    adminViewModel.createOfficialSyllabus(
+                                        title = title.trim(),
+                                        academicYear = academicYear.trim(),
+                                        version = version.trim(),
+                                        sourceDocName = sourceDocName,
+                                        chapters = draftChapters.toList(),
+                                        publishImmediately = true
+                                    )
+                                    draftChapters.clear()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_publish_syllabus_button")
+                            ) {
+                                Icon(Icons.Outlined.Publish, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Publish Live")
+                            }
                         }
                     }
                 }
@@ -318,6 +422,19 @@ fun AdminSyllabiTab(adminViewModel: AdminViewModel) {
                             StatusPill(syl.publicationStatus)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    editingSyllabusId = syl.id
+                                    editingStatus = syl.publicationStatus
+                                    title = syl.title
+                                    academicYear = syl.academicYear
+                                    version = syl.version
+                                    draftChapters.clear()
+                                    draftChapters.addAll(syl.chapters)
+                                }
+                            ) {
+                                Text("Edit")
+                            }
                             if (syl.publicationStatus != "PUBLISHED") {
                                 Button(onClick = { adminViewModel.setOfficialSyllabusStatus(syl.id, "PUBLISHED") }) {
                                     Text("Publish")
@@ -435,6 +552,11 @@ fun AdminResourcesTab(adminViewModel: AdminViewModel) {
                     }
 
                     val extracted = uploadState.result
+                    LaunchedEffect(extracted?.contentHash) {
+                        if (extracted != null) {
+                            title = extracted.originalFileName.substringBeforeLast(".")
+                        }
+                    }
                     if (extracted != null) {
                         InlineNoticeBanner(
                             icon = Icons.Outlined.LibraryBooks,
@@ -442,7 +564,7 @@ fun AdminResourcesTab(adminViewModel: AdminViewModel) {
                         )
 
                         OutlinedTextField(
-                            value = title.ifBlank { extracted.originalFileName.substringBeforeLast(".") },
+                            value = title,
                             onValueChange = { title = it },
                             label = { Text("Resource Title") },
                             singleLine = true,

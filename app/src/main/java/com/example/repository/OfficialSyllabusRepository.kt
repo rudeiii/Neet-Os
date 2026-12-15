@@ -6,6 +6,8 @@ import com.example.data.local.NeetOsDao
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
 import com.example.model.ChapterProgress
+import com.example.model.ConfidenceLevel
+import com.example.model.NeetSubject
 import com.example.model.OfficialSyllabus
 import com.example.model.PersonalSyllabus
 import com.example.model.SyllabusChapter
@@ -101,7 +103,12 @@ class OfficialSyllabusRepository(
                     snap.toObjects(OfficialSyllabus::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .onEach { list ->
-                    dao.upsertSyllabi(list.map { it.toCacheEntity() })
+                    if (list.isEmpty()) {
+                        dao.clearOfficialSyllabi()
+                    } else {
+                        dao.upsertSyllabi(list.map { it.toCacheEntity() })
+                        dao.deleteOfficialSyllabiNotIn(list.map { it.id })
+                    }
                 }
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }
@@ -126,7 +133,12 @@ class OfficialSyllabusRepository(
                     snap.toObjects(OfficialSyllabus::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .onEach { list ->
-                    dao.upsertSyllabi(list.map { it.toCacheEntity() })
+                    if (list.isEmpty()) {
+                        dao.clearOfficialSyllabi()
+                    } else {
+                        dao.upsertSyllabi(list.map { it.toCacheEntity() })
+                        dao.deleteOfficialSyllabiNotIn(list.map { it.id })
+                    }
                 }
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }
@@ -355,7 +367,15 @@ class OfficialSyllabusRepository(
         confidenceLevel: String,
         accuracyPercent: Double = 0.0
     ): Result<Unit> {
-        val safeDocId = "${syllabusId}_${chapterId}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
+        val safeSyllabusId = syllabusId.trim().ifBlank { "default" }.take(128)
+        val safeSubject = NeetSubject.fromName(subject).displayName
+        val safeChapterName = chapterName.trim().ifBlank { "Untitled Chapter" }.take(200)
+        val safeConfidence = ConfidenceLevel.safeValueOf(confidenceLevel).name
+        val safeDocId = "${safeSyllabusId}_${chapterId.ifBlank { safeChapterName }}"
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .trim('_')
+            .ifBlank { "chap_${UUID.randomUUID().toString().replace("-", "").take(12)}" }
+            .take(120)
         var docPath = "users/unauthenticated/chapterProgress/$safeDocId"
         return try {
             val uid = requireUserId()
@@ -364,13 +384,13 @@ class OfficialSyllabusRepository(
                 CachedChapterProgressEntity(
                     id = safeDocId,
                     userId = uid,
-                    syllabusId = syllabusId,
-                    subject = subject,
-                    chapterName = chapterName,
+                    syllabusId = safeSyllabusId,
+                    subject = safeSubject,
+                    chapterName = safeChapterName,
                     completed = completed,
-                    revisionCount = revisionCount,
-                    confidenceLevel = confidenceLevel,
-                    accuracyPercent = accuracyPercent,
+                    revisionCount = revisionCount.coerceIn(0, 500),
+                    confidenceLevel = safeConfidence,
+                    accuracyPercent = accuracyPercent.coerceIn(0.0, 100.0),
                     updatedAtMs = System.currentTimeMillis()
                 )
             )
@@ -379,12 +399,12 @@ class OfficialSyllabusRepository(
             docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
-                "syllabusId" to syllabusId.take(128),
-                "subject" to subject,
-                "chapterName" to chapterName.take(200),
+                "syllabusId" to safeSyllabusId,
+                "subject" to safeSubject,
+                "chapterName" to safeChapterName,
                 "completed" to completed,
                 "revisionCount" to revisionCount.coerceIn(0, 500),
-                "confidenceLevel" to confidenceLevel,
+                "confidenceLevel" to safeConfidence,
                 "accuracyPercent" to accuracyPercent.coerceIn(0.0, 100.0),
                 "updatedAt" to FieldValue.serverTimestamp()
             )

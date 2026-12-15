@@ -1,10 +1,14 @@
 package com.example.navigation
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -12,11 +16,13 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -34,11 +40,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import com.example.auth.signOutUser
+import com.example.timer.FocusTimerService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -56,6 +69,7 @@ import com.example.ui.tests.MockTestScreen
 import com.example.ui.theme.StudyTheme
 import com.example.ui.theme.ThemePreference
 import com.example.ui.timer.FocusTimerScreen
+import com.example.model.NeetSubject
 import com.example.viewmodel.AdminViewModel
 import com.example.viewmodel.AppDependencies
 import com.example.viewmodel.StudentViewModel
@@ -99,8 +113,12 @@ fun NeetOsAppRoot(deps: AppDependencies) {
     }
 
     val user = currentUser
+    val lastThemePref by deps.preferencesRepository
+        .observeThemePreference(null)
+        .collectAsStateWithLifecycle(initialValue = ThemePreference.LIGHT)
+
     if (user == null) {
-        StudyTheme(themePreference = ThemePreference.LIGHT) {
+        StudyTheme(themePreference = lastThemePref) {
             AuthScreen(
                 onAuthSuccess = {
                     currentUser = Firebase.auth.currentUser
@@ -140,9 +158,58 @@ private fun AuthenticatedNeetOsShell(
 ) {
     var activeTab by remember { mutableStateOf(StudentPrimaryTab.HOME) }
     var secondaryDest by remember { mutableStateOf(SecondaryDestination.NONE) }
+    val profile by studentViewModel.profile.collectAsStateWithLifecycle()
     val isAdmin by studentViewModel.isAdmin.collectAsStateWithLifecycle()
     val uiMessage by studentViewModel.uiMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    if (profile?.accountStatus == "SUSPENDED" && !isAdmin) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val credentialManager = remember(context) { CredentialManager.create(context) }
+        Scaffold { pad ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Block,
+                        contentDescription = "Account Suspended",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "Account Suspended",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "Your NEET OS student account has been suspended by an administrator. Contact your administrator for reactivation.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            FocusTimerService.stopService(context)
+                            signOutUser(credentialManager, scope, onSignedOut)
+                        },
+                        modifier = Modifier.testTag("suspended_sign_out_button")
+                    ) {
+                        Text("Sign Out")
+                    }
+                }
+            }
+        }
+        return
+    }
 
     LaunchedEffect(uiMessage) {
         val msg = uiMessage ?: return@LaunchedEffect
@@ -187,7 +254,13 @@ private fun AuthenticatedNeetOsShell(
                 viewModel = studentViewModel,
                 pdfProcessor = deps.pdfProcessor,
                 onNavigateBack = { secondaryDest = SecondaryDestination.NONE },
-                onOpenPractice = {
+                onPracticeFromResource = { resource ->
+                    studentViewModel.preselectPractice(
+                        subject = NeetSubject.fromName(resource.subject),
+                        chapter = resource.chapter,
+                        topic = resource.topic,
+                        resourceId = resource.id
+                    )
                     secondaryDest = SecondaryDestination.NONE
                     activeTab = StudentPrimaryTab.PRACTICE
                 }
@@ -268,6 +341,10 @@ private fun AuthenticatedNeetOsShell(
                         StudentPrimaryTab.HOME -> HomeDashboardScreen(
                             viewModel = studentViewModel,
                             onOpenTimer = { secondaryDest = SecondaryDestination.FOCUS_TIMER },
+                            onStartTimerForTask = { subj, chap ->
+                                studentViewModel.prepareTimerForTask(subj, chap)
+                                secondaryDest = SecondaryDestination.FOCUS_TIMER
+                            },
                             onOpenSchedule = { activeTab = StudentPrimaryTab.SCHEDULE },
                             onOpenPractice = { activeTab = StudentPrimaryTab.PRACTICE },
                             onOpenTests = { secondaryDest = SecondaryDestination.MOCK_TESTS },
@@ -275,8 +352,28 @@ private fun AuthenticatedNeetOsShell(
                             onOpenSyllabus = { activeTab = StudentPrimaryTab.SYLLABUS },
                             onOpenInsights = { secondaryDest = SecondaryDestination.INSIGHTS }
                         )
-                        StudentPrimaryTab.SCHEDULE -> ScheduleScreen(viewModel = studentViewModel)
-                        StudentPrimaryTab.SYLLABUS -> SyllabusScreen(viewModel = studentViewModel)
+                        StudentPrimaryTab.SCHEDULE -> ScheduleScreen(
+                            viewModel = studentViewModel,
+                            onStartFocusForTask = { subj, chap ->
+                                studentViewModel.prepareTimerForTask(subj, chap)
+                                secondaryDest = SecondaryDestination.FOCUS_TIMER
+                            },
+                            onPracticeForTask = { subj, chap ->
+                                studentViewModel.preselectPractice(subject = subj, chapter = chap)
+                                activeTab = StudentPrimaryTab.PRACTICE
+                            }
+                        )
+                        StudentPrimaryTab.SYLLABUS -> SyllabusScreen(
+                            viewModel = studentViewModel,
+                            onPracticeChapter = { subj, chap ->
+                                studentViewModel.preselectPractice(subject = subj, chapter = chap)
+                                activeTab = StudentPrimaryTab.PRACTICE
+                            },
+                            onFocusChapter = { subj, chap ->
+                                studentViewModel.prepareTimerForTask(subj, chap)
+                                secondaryDest = SecondaryDestination.FOCUS_TIMER
+                            }
+                        )
                         StudentPrimaryTab.PRACTICE -> PracticeScreen(
                             viewModel = studentViewModel,
                             onOpenTests = { secondaryDest = SecondaryDestination.MOCK_TESTS },

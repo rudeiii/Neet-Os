@@ -123,6 +123,7 @@ data class CachedSharedResourceEntity(
     val originalFileName: String,
     val localPdfPath: String,
     val fileSize: Long,
+    val fileType: String,
     val version: String,
     val publicationStatus: String,
     val processingStatus: String,

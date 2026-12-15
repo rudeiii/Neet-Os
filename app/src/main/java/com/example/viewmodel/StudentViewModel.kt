@@ -11,6 +11,7 @@ import com.example.firebase.friendlyErrorMessage
 import com.example.model.Announcement
 import com.example.model.ChapterProgress
 import com.example.model.DifficultyLevel
+import com.example.model.NeetStandardSyllabusPreset
 import com.example.model.NeetSubject
 import com.example.model.NeetTestType
 import com.example.model.OfficialSyllabus
@@ -104,6 +105,20 @@ data class StudentUiMessage(
     val isError: Boolean = false
 )
 
+data class PracticePrefill(
+    val subject: NeetSubject,
+    val chapter: String = "",
+    val topic: String = "",
+    val resourceId: String? = null
+)
+
+data class FirebaseConnectionUiState(
+    val connected: Boolean = false,
+    val testing: Boolean = false,
+    val lastSyncError: String? = null,
+    val diagnosticSummary: String? = null
+)
+
 class StudentViewModel(
     private val uid: String,
     private val deps: AppDependencies
@@ -115,12 +130,17 @@ class StudentViewModel(
     private val _uiMessage = MutableStateFlow<StudentUiMessage?>(null)
     val uiMessage: StateFlow<StudentUiMessage?> = _uiMessage.asStateFlow()
 
+    private val _firebaseConnectionState = MutableStateFlow(FirebaseConnectionUiState())
+    val firebaseConnectionState: StateFlow<FirebaseConnectionUiState> = _firebaseConnectionState.asStateFlow()
+
+    private val syncJobs = mutableListOf<Job>()
+
     val themePreference: StateFlow<ThemePreference> = deps.preferencesRepository
         .observeThemePreference(uid)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ThemePreference.LIGHT)
 
     val recentResourceIds: StateFlow<List<String>> = deps.preferencesRepository
-        .observeRecentResourceIds()
+        .observeRecentResourceIds(uid)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     // Instant offline-first Room streams
@@ -238,6 +258,9 @@ class StudentViewModel(
     val practiceState: StateFlow<PracticeSessionState> = _practiceState.asStateFlow()
     private var practiceJob: Job? = null
 
+    private val _practicePrefill = MutableStateFlow<PracticePrefill?>(null)
+    val practicePrefill: StateFlow<PracticePrefill?> = _practicePrefill.asStateFlow()
+
     // Mock Test state
     private val _mockTestState = MutableStateFlow(ActiveMockTestState())
     val mockTestState: StateFlow<ActiveMockTestState> = _mockTestState.asStateFlow()
@@ -261,20 +284,82 @@ class StudentViewModel(
         restorePersistedTimer()
     }
 
-    private fun startBackgroundSync() {
+    private fun markSyncConnected() {
+        _firebaseConnectionState.update { st ->
+            if (st.connected && st.lastSyncError == null) st
+            else st.copy(connected = true, lastSyncError = null)
+        }
+    }
+
+    private fun recordSyncError(streamLabel: String, error: Throwable) {
+        val msg = friendlyErrorMessage(error, "Firestore sync failed ($streamLabel).")
+        _firebaseConnectionState.update {
+            it.copy(connected = false, lastSyncError = "$streamLabel: $msg")
+        }
+    }
+
+    fun retryFirebaseSync() {
+        _firebaseConnectionState.update {
+            it.copy(lastSyncError = null, diagnosticSummary = "Reconnecting Firestore listeners...")
+        }
+        startBackgroundSync()
+    }
+
+    fun testFirebaseConnection() {
         viewModelScope.launch {
+            _firebaseConnectionState.update {
+                it.copy(testing = true, lastSyncError = null, diagnosticSummary = "Running live Firestore server read/write test...")
+            }
+            val result = deps.studentDataRepository.verifyFirestoreConnection()
+            result.fold(
+                onSuccess = { report ->
+                    _firebaseConnectionState.update {
+                        it.copy(
+                            connected = true,
+                            testing = false,
+                            lastSyncError = null,
+                            diagnosticSummary = report.summary
+                        )
+                    }
+                    _uiMessage.value = StudentUiMessage(report.summary)
+                },
+                onFailure = { err ->
+                    val friendly = friendlyErrorMessage(err, "Firestore connection test failed.")
+                    _firebaseConnectionState.update {
+                        it.copy(
+                            connected = false,
+                            testing = false,
+                            lastSyncError = friendly,
+                            diagnosticSummary = null
+                        )
+                    }
+                    _uiMessage.value = StudentUiMessage(friendly, isError = true)
+                }
+            )
+        }
+    }
+
+    private fun startBackgroundSync() {
+        syncJobs.forEach { it.cancel() }
+        syncJobs.clear()
+
+        syncJobs += viewModelScope.launch {
             deps.preferencesRepository.setLastActiveUid(uid)
             _isAdmin.value = deps.studentDataRepository.verifyIsAdmin()
         }
 
         // Ensure a default student profile record exists on first login
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.studentDataRepository.syncProfile()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Profile", e)
+                }
                 .collect { synced ->
+                    markSyncConnected()
                     if (synced == null) {
                         val user = Firebase.auth.currentUser
-                        deps.studentDataRepository.ensureOrUpdateProfile(
+                        val createRes = deps.studentDataRepository.ensureOrUpdateProfile(
                             StudentProfile(
                                 userId = uid,
                                 displayName = user?.displayName?.ifBlank { "NEET Aspirant" } ?: "NEET Aspirant",
@@ -291,54 +376,85 @@ class StudentViewModel(
                                 onboardingCompleted = false
                             )
                         )
+                        createRes.onFailure { recordSyncError("Profile Setup", it) }
                     }
                 }
         }
 
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.officialSyllabusRepository.syncPublishedOfficialSyllabi()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Official Syllabus", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.officialSyllabusRepository.syncPersonalSyllabi()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Personal Syllabus", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.officialSyllabusRepository.syncChapterProgress()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Chapter Progress", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.studentDataRepository.syncSchedules()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Schedules", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.studentDataRepository.syncStudySessions()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Focus Sessions", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.studentDataRepository.syncPracticeAttempts()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Practice Attempts", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.studentDataRepository.syncTestAttempts()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Test Attempts", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.sharedResourcesRepository.syncPublishedResources()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Study Resources", e)
+                }
+                .collect { markSyncConnected() }
         }
-        viewModelScope.launch {
+        syncJobs += viewModelScope.launch {
             deps.studentDataRepository.syncPublishedAnnouncements()
-                .catch { e -> if (e is CancellationException && e.cause == null) throw e }
-                .collect { _announcements.value = it }
+                .catch { e ->
+                    if (e is CancellationException && e.cause == null) throw e
+                    recordSyncError("Announcements", e)
+                }
+                .collect {
+                    markSyncConnected()
+                    _announcements.value = it
+                }
         }
     }
 
@@ -368,6 +484,67 @@ class StudentViewModel(
         }
     }
 
+    fun completeQuickOnboarding(
+        targetExamDate: String,
+        dailyStudyHours: Int,
+        coachingHours: Int,
+        preferredSubject: String,
+        loadStandardSyllabusIfEmpty: Boolean
+    ) {
+        viewModelScope.launch {
+            val current = profile.value ?: StudentProfile(userId = uid)
+            val updated = current.copy(
+                targetExamDate = targetExamDate.trim().ifBlank { "2027-05-02" },
+                dailyStudyHours = dailyStudyHours.coerceIn(1, 18),
+                coachingHours = coachingHours.coerceIn(0, 14),
+                preferredSubject = preferredSubject,
+                onboardingCompleted = true
+            )
+            val res = deps.studentDataRepository.ensureOrUpdateProfile(updated)
+            if (loadStandardSyllabusIfEmpty && activeSyllabusInfo.value.third.isEmpty()) {
+                val sylRes = deps.officialSyllabusRepository.createPersonalSyllabus(
+                    title = "My NEET UG Standard Syllabus",
+                    academicYear = NeetStandardSyllabusPreset.DEFAULT_ACADEMIC_YEAR,
+                    chapters = NeetStandardSyllabusPreset.buildChapters()
+                )
+                if (sylRes.isSuccess) {
+                    val newId = sylRes.getOrThrow()
+                    deps.studentDataRepository.ensureOrUpdateProfile(
+                        updated.copy(selectedSyllabusId = newId, selectedSyllabusType = "PERSONAL")
+                    )
+                    _uiMessage.value = StudentUiMessage("Setup complete! Standard 72-chapter NEET UG syllabus loaded.")
+                    return@launch
+                }
+            }
+            if (res.isSuccess) {
+                _uiMessage.value = StudentUiMessage("NEET study setup complete!")
+            } else {
+                _uiMessage.value = StudentUiMessage("Setup saved locally. Will sync when online.")
+            }
+        }
+    }
+
+    fun loadStandardNeetPersonalSyllabus() {
+        viewModelScope.launch {
+            val chapters = NeetStandardSyllabusPreset.buildChapters()
+            val res = deps.officialSyllabusRepository.createPersonalSyllabus(
+                title = "NEET UG Complete Syllabus (Personal)",
+                academicYear = NeetStandardSyllabusPreset.DEFAULT_ACADEMIC_YEAR,
+                chapters = chapters
+            )
+            if (res.isSuccess) {
+                val newId = res.getOrThrow()
+                selectSyllabus(newId, "PERSONAL")
+                _uiMessage.value = StudentUiMessage("Loaded ${chapters.size} standard NTA NEET UG chapters into your personal syllabus.")
+            } else {
+                _uiMessage.value = StudentUiMessage(
+                    friendlyErrorMessage(res.exceptionOrNull()!!, "Failed to load standard NEET syllabus."),
+                    true
+                )
+            }
+        }
+    }
+
     // --- Syllabus & Progress ---
 
     fun selectSyllabus(syllabusId: String, type: String) {
@@ -388,6 +565,7 @@ class StudentViewModel(
                 confidenceLevel = current?.confidenceLevel ?: "MODERATE",
                 accuracyPercent = current?.accuracyPercent ?: 0.0
             )
+            syncSummaryCountersAsync()
         }
     }
 
@@ -465,7 +643,31 @@ class StudentViewModel(
 
     // --- AI Planning Engine (All 4 Modes, Preserving Completed Progress) ---
 
+    private fun isSuspendedAccount(): Boolean =
+        profile.value?.accountStatus == "SUSPENDED" && !_isAdmin.value
+
+    private fun syncSummaryCountersAsync() {
+        viewModelScope.launch {
+            val snap = analytics.value
+            val avgAcc = if (snap.questionAccuracyPercent > 0.0 && snap.testAccuracyPercent > 0.0) {
+                (snap.questionAccuracyPercent + snap.testAccuracyPercent) / 2.0
+            } else {
+                maxOf(snap.questionAccuracyPercent, snap.testAccuracyPercent)
+            }
+            deps.studentDataRepository.syncProfileActivityCounters(
+                totalStudyMinutes = snap.totalStudyMinutes,
+                completedChaptersCount = snap.completedChaptersCount,
+                totalTestsTaken = testAttempts.value.size,
+                averageAccuracy = avgAcc
+            )
+        }
+    }
+
     fun generateAiSchedule(mode: ScheduleMode) {
+        if (isSuspendedAccount()) {
+            _scheduleError.value = "Your account is currently suspended. AI schedule generation is disabled."
+            return
+        }
         scheduleJob?.cancel()
         scheduleJob = viewModelScope.launch {
             _scheduleGenerating.value = true
@@ -551,7 +753,8 @@ class StudentViewModel(
     }
 
     fun addPersonalTaskToSchedule(
-        schedule: StudySchedule,
+        mode: ScheduleMode,
+        schedule: StudySchedule?,
         subject: String,
         chapter: String,
         timeSlot: String,
@@ -561,7 +764,7 @@ class StudentViewModel(
         val newTask = ScheduleTaskItem(
             id = "ptask_${UUID.randomUUID().toString().replace("-", "").take(10)}",
             timeSlot = timeSlot.ifBlank { "Flexible" },
-            periodLabel = "Personal Task",
+            periodLabel = if (mode == ScheduleMode.DAILY) "Personal Task" else mode.label,
             subject = subject,
             chapter = chapter.trim(),
             activityType = "LEARNING",
@@ -572,9 +775,55 @@ class StudentViewModel(
             personalTask = true
         )
         viewModelScope.launch {
-            deps.studentDataRepository.updateScheduleItemsLocallyAndCloud(schedule, schedule.items + newTask)
-            _uiMessage.value = StudentUiMessage("Personal task added locally without extra AI call.")
+            if (schedule != null) {
+                deps.studentDataRepository.updateScheduleItemsLocallyAndCloud(schedule, schedule.items + newTask)
+                _uiMessage.value = StudentUiMessage("Personal task added locally without extra AI call.")
+            } else {
+                val (sylId, sylLabel, _) = activeSyllabusInfo.value
+                val manualSchedule = StudySchedule(
+                    userId = uid,
+                    mode = mode.name,
+                    title = "My ${mode.label} Study Plan",
+                    summary = "Manual study plan created locally. You can add more tasks or generate an AI plan anytime.",
+                    syllabusId = sylId.ifBlank { "manual_plan" },
+                    syllabusVersion = sylLabel.ifBlank { "Manual" },
+                    items = listOf(newTask),
+                    milestones = emptyList(),
+                    active = true
+                )
+                deps.studentDataRepository.saveNewSchedule(manualSchedule)
+                _uiMessage.value = StudentUiMessage("Created manual ${mode.label} plan with your task.")
+            }
         }
+    }
+
+    fun deleteTaskFromSchedule(schedule: StudySchedule, taskId: String) {
+        val updatedItems = schedule.items.filterNot { it.id == taskId }
+        viewModelScope.launch {
+            deps.studentDataRepository.updateScheduleItemsLocallyAndCloud(schedule, updatedItems)
+            _uiMessage.value = StudentUiMessage("Task removed from schedule.")
+        }
+    }
+
+    fun preselectPractice(
+        subject: NeetSubject,
+        chapter: String = "",
+        topic: String = "",
+        resourceId: String? = null
+    ) {
+        if (_practiceState.value.questions.isNotEmpty() && _practiceState.value.sessionCompleted) {
+            _practiceState.value = PracticeSessionState()
+        }
+        _practicePrefill.value = PracticePrefill(subject, chapter, topic, resourceId)
+    }
+
+    fun consumePracticePrefill() {
+        _practicePrefill.value = null
+    }
+
+    fun cancelPracticeGeneration() {
+        practiceJob?.cancel()
+        _practiceState.update { it.copy(isLoading = false, statusText = "") }
     }
 
     // --- AI Practice Question Generation (Syllabus & Resource-Grounded) ---
@@ -588,6 +837,10 @@ class StudentViewModel(
         selectedResourceIds: List<String>,
         forceRefresh: Boolean = false
     ) {
+        if (isSuspendedAccount()) {
+            _practiceState.update { it.copy(error = "Your account is currently suspended. AI practice generation is disabled.") }
+            return
+        }
         practiceJob?.cancel()
         practiceJob = viewModelScope.launch {
             _practiceState.value = PracticeSessionState(
@@ -728,6 +981,7 @@ class StudentViewModel(
                     weakTopics = weakTopics.distinct().take(10)
                 )
             )
+            syncSummaryCountersAsync()
             _uiMessage.value = StudentUiMessage("Practice session saved (${"%.0f".format(accuracy)}% accuracy).")
         }
     }
@@ -747,6 +1001,10 @@ class StudentViewModel(
         positiveMarks: Double,
         negativeMarks: Double
     ) {
+        if (isSuspendedAccount()) {
+            _mockTestState.update { it.copy(error = "Your account is currently suspended. Test generation is disabled.") }
+            return
+        }
         viewModelScope.launch {
             val boundedCount = questionCount.coerceIn(5, 15)
             val title = when (testType) {
@@ -771,13 +1029,14 @@ class StudentViewModel(
                 remainingSeconds = durationMinutes * 60
             )
 
-            val targetSubject = subject ?: NeetSubject.BIOLOGY
+            val isMultiSubject = testType == NeetTestType.FULL_MOCK || testType == NeetTestType.MIXED
+            val targetSubject = if (isMultiSubject) null else (subject ?: NeetSubject.BIOLOGY)
             val res = deps.questionAiService.generateQuestions(
                 subject = targetSubject,
                 chapter = chapter.ifBlank {
-                    if (testType == NeetTestType.FULL_MOCK || testType == NeetTestType.MIXED)
+                    if (isMultiSubject)
                         "Mixed NEET UG High-Yield Chapters (Physics, Chemistry, Biology)"
-                    else "${targetSubject.displayName} High-Yield NEET Chapters"
+                    else "${targetSubject!!.displayName} High-Yield NEET Chapters"
                 },
                 topic = if (testType == NeetTestType.FULL_MOCK) "Balanced NEET UG Exam Pattern" else "",
                 difficulty = DifficultyLevel.MEDIUM,
@@ -908,6 +1167,7 @@ class StudentViewModel(
 
         viewModelScope.launch {
             deps.studentDataRepository.recordTestAttempt(attempt)
+            syncSummaryCountersAsync()
         }
     }
 
@@ -920,7 +1180,7 @@ class StudentViewModel(
 
     fun recordResourceOpened(resourceId: String) {
         viewModelScope.launch {
-            deps.preferencesRepository.recordRecentResource(resourceId)
+            deps.preferencesRepository.recordRecentResource(uid, resourceId)
         }
     }
 
@@ -930,6 +1190,10 @@ class StudentViewModel(
     // --- Optional AI Insights ---
 
     fun generateOptionalAiInsights() {
+        if (isSuspendedAccount()) {
+            _aiInsightsError.value = "Your account is currently suspended. AI insights are disabled."
+            return
+        }
         viewModelScope.launch {
             _aiInsightsLoading.value = true
             _aiInsightsError.value = null
@@ -955,7 +1219,7 @@ class StudentViewModel(
 
     private fun restorePersistedTimer() {
         viewModelScope.launch {
-            val saved = deps.preferencesRepository.observeTimerState().first()
+            val saved = deps.preferencesRepository.observeTimerState(uid).first()
             val mode = TimerMode.safeValueOf(saved.mode)
             val subject = NeetSubject.fromName(saved.subject)
             if (saved.running && saved.startedAtEpochMs > 0L) {
@@ -965,7 +1229,8 @@ class StudentViewModel(
                     // Finished while app was closed -> log session!
                     val mins = (saved.targetDurationSeconds / 60).coerceAtLeast(1)
                     deps.studentDataRepository.recordStudySession(mode.name, subject.displayName, saved.chapter, mins)
-                    deps.preferencesRepository.saveTimerState(PersistedTimerState(mode = mode.name, subject = subject.displayName, chapter = saved.chapter, targetDurationSeconds = saved.targetDurationSeconds))
+                    syncSummaryCountersAsync()
+                    deps.preferencesRepository.saveTimerState(uid, PersistedTimerState(mode = mode.name, subject = subject.displayName, chapter = saved.chapter, targetDurationSeconds = saved.targetDurationSeconds))
                     _timerState.value = FocusTimerDisplayState(mode = mode, subject = subject, chapter = saved.chapter, targetDurationSeconds = saved.targetDurationSeconds, displaySeconds = saved.targetDurationSeconds)
                 } else {
                     val display = if (mode == TimerMode.STOPWATCH) totalElapsed else (saved.targetDurationSeconds - totalElapsed).coerceAtLeast(0)
@@ -1016,6 +1281,7 @@ class StudentViewModel(
         )
         viewModelScope.launch {
             deps.preferencesRepository.saveTimerState(
+                uid,
                 PersistedTimerState(
                     running = false,
                     mode = mode.name,
@@ -1027,6 +1293,18 @@ class StudentViewModel(
                 )
             )
         }
+    }
+
+    fun updateTimerChapterTag(chapter: String) {
+        if (_timerState.value.running) return
+        _timerState.update { it.copy(chapter = chapter) }
+    }
+
+    fun prepareTimerForTask(subject: NeetSubject, chapter: String) {
+        if (_timerState.value.running) return
+        val st = _timerState.value
+        val mins = (st.targetDurationSeconds / 60).coerceIn(5, 180)
+        configureTimer(st.mode, subject, chapter, mins)
     }
 
     fun startOrResumeTimer(context: Context) {
@@ -1044,7 +1322,7 @@ class StudentViewModel(
         )
         _timerState.update { it.copy(running = true, paused = false) }
         viewModelScope.launch {
-            deps.preferencesRepository.saveTimerState(persisted)
+            deps.preferencesRepository.saveTimerState(uid, persisted)
         }
         val remainingMs = ((st.targetDurationSeconds - st.elapsedSeconds).coerceAtLeast(0)) * 1000L
         FocusTimerService.startService(
@@ -1065,6 +1343,7 @@ class StudentViewModel(
         _timerState.update { it.copy(running = false, paused = true) }
         viewModelScope.launch {
             deps.preferencesRepository.saveTimerState(
+                uid,
                 PersistedTimerState(
                     running = false,
                     mode = st.mode.name,
@@ -1092,6 +1371,7 @@ class StudentViewModel(
                     chapter = st.chapter,
                     durationMinutes = loggedMinutes
                 )
+                syncSummaryCountersAsync()
                 _uiMessage.value = StudentUiMessage("Saved ${loggedMinutes}m ${st.subject.displayName} focus session.")
             }
         }
@@ -1105,6 +1385,7 @@ class StudentViewModel(
         _timerState.value = st.copy(displaySeconds = display, elapsedSeconds = 0, running = false, paused = false)
         viewModelScope.launch {
             deps.preferencesRepository.saveTimerState(
+                uid,
                 PersistedTimerState(
                     running = false,
                     mode = st.mode.name,
@@ -1135,7 +1416,9 @@ class StudentViewModel(
                         chapter = persisted.chapter,
                         durationMinutes = mins
                     )
+                    syncSummaryCountersAsync()
                     deps.preferencesRepository.saveTimerState(
+                        uid,
                         persisted.copy(running = false, accumulatedSeconds = 0, startedAtEpochMs = 0L)
                     )
                     _timerState.update {

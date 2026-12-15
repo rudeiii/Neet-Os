@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -115,12 +116,30 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val msg = e.message.orEmpty()
+            val lower = msg.lowercase()
+            val looksLikeConfigOrNetworkFailure = listOf(
+                "developer", "sha", "10:", "16:", "reauth", "network", "play services", "caller", "not configured"
+            ).any { it in lower }
+            if (looksLikeConfigOrNetworkFailure) {
+                onAuthError("Google Sign-In rejected ($msg). Verify the APK SHA-1 matches Firebase Console.")
+            } else {
+                onAuthCancelled()
+            }
+        } catch (e: NoCredentialException) {
+            Log.e(AUTH_TAG, "No Google credential available on device: ${e.message}", e)
+            onAuthError(
+                "No Google account is available for Sign-In on this device. Add a Google account in Android Settings and ensure Google Play Services is updated."
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            val detail = e.localizedMessage?.takeIf { it.isNotBlank() }
+            onAuthError(
+                if (detail != null) "Google Sign-In failed: $detail"
+                else "Google Sign-In failed. Check your internet connection and Firebase SHA-1 configuration."
+            )
         }
     }
 }

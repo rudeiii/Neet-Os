@@ -21,11 +21,14 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditCalendar
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -64,7 +67,9 @@ import com.example.viewmodel.StudentViewModel
 
 @Composable
 fun ScheduleScreen(
-    viewModel: StudentViewModel
+    viewModel: StudentViewModel,
+    onStartFocusForTask: (NeetSubject, String) -> Unit,
+    onPracticeForTask: (NeetSubject, String) -> Unit
 ) {
     val schedules by viewModel.schedules.collectAsStateWithLifecycle()
     val isGenerating by viewModel.scheduleGenerating.collectAsStateWithLifecycle()
@@ -135,15 +140,13 @@ fun ScheduleScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(if (activeSchedule == null) "Generate ${selectedMode.label}" else "Regenerate (Keep Progress)")
                 }
-                if (activeSchedule != null) {
-                    OutlinedButton(
-                        onClick = { showAddTaskDialog = true },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("add_personal_task_button")
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = "Add personal task", modifier = Modifier.size(18.dp))
-                    }
+                OutlinedButton(
+                    onClick = { showAddTaskDialog = true },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("add_personal_task_button")
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Add personal task", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -290,7 +293,16 @@ fun ScheduleScreen(
                     },
                     onReschedule = {
                         rescheduleTarget = activeSchedule to task
-                    }
+                    },
+                    onDelete = if (task.personalTask) {
+                        { viewModel.deleteTaskFromSchedule(activeSchedule, task.id) }
+                    } else null,
+                    onStartFocus = if (task.activityType != "BREAK") {
+                        { onStartFocusForTask(NeetSubject.fromName(task.subject), task.chapter) }
+                    } else null,
+                    onPractice = if (task.activityType != "BREAK") {
+                        { onPracticeForTask(NeetSubject.fromName(task.subject), task.chapter) }
+                    } else null
                 )
             }
         }
@@ -298,11 +310,11 @@ fun ScheduleScreen(
         item { Spacer(modifier = Modifier.height(20.dp)) }
     }
 
-    if (showAddTaskDialog && activeSchedule != null) {
+    if (showAddTaskDialog) {
         AddPersonalTaskDialog(
             onDismiss = { showAddTaskDialog = false },
             onAdd = { subj, chap, slot, mins, desc ->
-                viewModel.addPersonalTaskToSchedule(activeSchedule, subj, chap, slot, mins, desc)
+                viewModel.addPersonalTaskToSchedule(selectedMode, activeSchedule, subj, chap, slot, mins, desc)
                 showAddTaskDialog = false
             }
         )
@@ -342,7 +354,10 @@ private fun ScheduleTaskCard(
     task: ScheduleTaskItem,
     onToggleComplete: () -> Unit,
     onSkip: () -> Unit,
-    onReschedule: () -> Unit
+    onReschedule: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+    onStartFocus: (() -> Unit)? = null,
+    onPractice: (() -> Unit)? = null
 ) {
     val isDone = task.status == "COMPLETED"
     val isSkipped = task.status == "SKIPPED"
@@ -440,6 +455,26 @@ private fun ScheduleTaskCard(
                     }
                 }
                 Row {
+                    if (onStartFocus != null && !isDone) {
+                        IconButton(onClick = onStartFocus, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Outlined.Timer,
+                                contentDescription = "Start focus timer for task",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onPractice != null && !isDone) {
+                        IconButton(onClick = onPractice, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Outlined.Quiz,
+                                contentDescription = "Practice MCQs for task",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                     IconButton(onClick = onReschedule, modifier = Modifier.size(36.dp)) {
                         Icon(
                             Icons.Outlined.EditCalendar,
@@ -452,6 +487,16 @@ private fun ScheduleTaskCard(
                             Icon(
                                 Icons.Outlined.SkipNext,
                                 contentDescription = "Skip task",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onDelete != null) {
+                        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = "Delete personal task",
+                                tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp)
                             )
                         }

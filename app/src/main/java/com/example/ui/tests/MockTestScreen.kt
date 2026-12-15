@@ -1,5 +1,6 @@
 package com.example.ui.tests
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,11 @@ fun MockTestScreen(
     var questionCount by remember { mutableIntStateOf(10) }
     var durationMinutes by remember { mutableIntStateOf(20) }
     var showSubmitConfirm by remember { mutableStateOf(false) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = state.inProgress) {
+        showLeaveConfirm = true
+    }
 
     Scaffold(
         topBar = {
@@ -100,7 +106,13 @@ fun MockTestScreen(
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = onNavigateBack,
+                        onClick = {
+                            if (state.inProgress) {
+                                showLeaveConfirm = true
+                            } else {
+                                onNavigateBack()
+                            }
+                        },
                         modifier = Modifier.testTag("mock_test_back_button")
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
@@ -375,6 +387,42 @@ fun MockTestScreen(
             dismissButton = {
                 TextButton(onClick = { showSubmitConfirm = false }) {
                     Text("Continue Test")
+                }
+            }
+        )
+    }
+
+    if (showLeaveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLeaveConfirm = false },
+            title = { Text("Leave Active Test?") },
+            text = {
+                Text("Your timer is still running (${state.answers.size}/${state.questions.size} answered). Would you like to submit your progress or discard this attempt?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveConfirm = false
+                        viewModel.submitMockTest()
+                    }
+                ) {
+                    Text("Submit Now")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            showLeaveConfirm = false
+                            viewModel.resetMockTest()
+                            onNavigateBack()
+                        }
+                    ) {
+                        Text("Discard")
+                    }
+                    TextButton(onClick = { showLeaveConfirm = false }) {
+                        Text("Stay")
+                    }
                 }
             }
         )

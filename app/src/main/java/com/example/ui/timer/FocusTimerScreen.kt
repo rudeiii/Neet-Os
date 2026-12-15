@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +79,13 @@ fun FocusTimerScreen(
     val sessions by viewModel.studySessions.collectAsStateWithLifecycle()
 
     var customMinutes by remember { mutableIntStateOf(45) }
-    var chapterInput by remember(timerState.chapter) { mutableStateOf(timerState.chapter) }
+    var chapterInput by remember { mutableStateOf(timerState.chapter) }
+
+    LaunchedEffect(timerState.chapter) {
+        if (timerState.chapter != chapterInput) {
+            chapterInput = timerState.chapter
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -269,7 +276,7 @@ fun FocusTimerScreen(
                                 value = chapterInput,
                                 onValueChange = {
                                     chapterInput = it
-                                    viewModel.configureTimer(timerState.mode, timerState.subject, it, customMinutes)
+                                    viewModel.updateTimerChapterTag(it)
                                 },
                                 label = { Text("Chapter Tag (Optional)") },
                                 placeholder = { Text("e.g., Chemical Bonding") },

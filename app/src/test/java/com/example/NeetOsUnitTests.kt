@@ -2,7 +2,9 @@ package com.example
 
 import com.example.analytics.StudentAnalyticsEngine
 import com.example.model.ChapterProgress
+import com.example.model.NeetStandardSyllabusPreset
 import com.example.model.NeetSubject
+import com.example.model.NeetTestType
 import com.example.model.PracticeAttempt
 import com.example.model.ScheduleMode
 import com.example.model.ScheduleTaskItem
@@ -10,6 +12,7 @@ import com.example.model.StudySchedule
 import com.example.model.StudySession
 import com.example.model.SyllabusChapter
 import com.example.model.TestAttempt
+import com.example.model.TimerMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,5 +72,23 @@ class NeetOsUnitTests {
         assertEquals(4, ScheduleMode.entries.size)
         assertEquals(NeetSubject.PHYSICS, NeetSubject.fromName("physics"))
         assertEquals(ScheduleMode.ROADMAP, ScheduleMode.safeValueOf("ROADMAP"))
+        assertEquals(TimerMode.POMODORO, TimerMode.safeValueOf("UNKNOWN"))
+        assertTrue(NeetTestType.entries.all { it.defaultQuestions > 0 && it.defaultMinutes > 0 })
+    }
+
+    @Test
+    fun standardNeetSyllabusPresetHasCompletePcbCoverageAndUniqueIds() {
+        val chapters = NeetStandardSyllabusPreset.buildChapters()
+        val physics = chapters.filter { it.subject == "Physics" }
+        val chemistry = chapters.filter { it.subject == "Chemistry" }
+        val biology = chapters.filter { it.subject == "Biology" }
+
+        assertEquals(72, chapters.size)
+        assertEquals(20, physics.size)
+        assertEquals(20, chemistry.size)
+        assertEquals(32, biology.size)
+        assertEquals(chapters.size, chapters.map { it.id }.distinct().size)
+        assertTrue(chapters.all { it.chapterName.isNotBlank() && it.topics.isNotEmpty() })
+        assertTrue(chapters.all { it.estimatedHours > 0 && it.recommendedRevisions >= 2 })
     }
 }

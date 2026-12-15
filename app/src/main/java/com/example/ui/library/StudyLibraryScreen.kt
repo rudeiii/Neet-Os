@@ -82,7 +82,7 @@ fun StudyLibraryScreen(
     viewModel: StudentViewModel,
     pdfProcessor: PdfDocumentProcessor,
     onNavigateBack: () -> Unit,
-    onOpenPractice: () -> Unit
+    onPracticeFromResource: (SharedResource) -> Unit
 ) {
     val resources by viewModel.sharedResources.collectAsStateWithLifecycle()
     val recentIds by viewModel.recentResourceIds.collectAsStateWithLifecycle()
@@ -114,12 +114,13 @@ fun StudyLibraryScreen(
     }
 
     if (activeResource != null) {
+        val currentRes = activeResource!!
         ResourceReaderScreen(
-            resource = activeResource!!,
+            resource = currentRes,
             viewModel = viewModel,
             pdfProcessor = pdfProcessor,
             onClose = { activeResource = null },
-            onPracticeFromLibrary = onOpenPractice
+            onPracticeFromLibrary = { onPracticeFromResource(currentRes) }
         )
         return
     }

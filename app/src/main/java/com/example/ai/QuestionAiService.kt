@@ -114,7 +114,7 @@ class QuestionAiService(
     }
 
     suspend fun generateQuestions(
-        subject: NeetSubject,
+        subject: NeetSubject?,
         chapter: String,
         topic: String,
         difficulty: DifficultyLevel,
@@ -126,6 +126,8 @@ class QuestionAiService(
     ): Result<ValidatedQuestionBatch> {
         val boundedCount = count.coerceIn(3, 15)
         val sourceGrounded = sourceResourceId.isNotBlank()
+        val subjectKey = subject?.name ?: "MIXED_PCB"
+        val subjectLabel = subject?.displayName ?: "Mixed (Physics, Chemistry, Biology)"
 
         if (sourceGrounded && retrievedChunks.isEmpty()) {
             return Result.success(
@@ -137,7 +139,7 @@ class QuestionAiService(
             )
         }
 
-        val cacheKey = "${subject.name}_${chapter.lowercase().take(40)}_${topic.lowercase().take(30)}_${difficulty.name}_${boundedCount}_${sourceResourceId}"
+        val cacheKey = "${subjectKey}_${chapter.lowercase().take(40)}_${topic.lowercase().take(30)}_${difficulty.name}_${boundedCount}_${sourceResourceId}"
             .replace(Regex("[^a-zA-Z0-9_]"), "_")
 
         if (!forceRefresh) {
@@ -163,7 +165,11 @@ class QuestionAiService(
 
         val prompt = buildString {
             appendLine("Generate $boundedCount NEET UG single-choice MCQs.")
-            appendLine("Subject: ${subject.displayName}")
+            if (subject != null) {
+                appendLine("Subject: ${subject.displayName}")
+            } else {
+                appendLine("Subject: Balanced mix of Physics, Chemistry, and Biology (distribute questions across all 3 NEET UG subjects and label each question's subject accurately).")
+            }
             appendLine("Chapter: $chapter")
             if (topic.isNotBlank()) appendLine("Topic: $topic")
             appendLine("Difficulty: ${difficulty.name}")
@@ -203,7 +209,7 @@ class QuestionAiService(
             onProgress("Validating options and answer keys...")
             val validated = AiResponseValidator.parseAndValidateQuestions(
                 rawJson = outcome.data,
-                requestedSubject = subject.displayName,
+                requestedSubject = subject?.displayName ?: "Biology",
                 requestedChapter = chapter,
                 requestedTopic = topic,
                 requestedDifficulty = difficulty.name,
@@ -225,7 +231,7 @@ class QuestionAiService(
                 if (batch.questions.isNotEmpty()) {
                     studentDataRepository.cacheQuestionSet(
                         cacheKey = cacheKey,
-                        subject = subject.displayName,
+                        subject = subjectLabel,
                         chapter = chapter,
                         topic = topic,
                         difficulty = difficulty.name,

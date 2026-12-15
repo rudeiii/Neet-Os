@@ -61,14 +61,32 @@ fun handleFirestoreError(
 }
 
 fun friendlyErrorMessage(error: Throwable, fallback: String): String {
-    val msg = error.message.orEmpty().lowercase()
+    val rootError = generateSequence(error) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+    val codeLabel = rootError?.code?.name
+    val rawMessage = (rootError?.message ?: error.localizedMessage ?: error.message).orEmpty().trim()
+    val msg = rawMessage.lowercase()
+
     return when {
-        "permission_denied" in msg || "permission denied" in msg ->
-            "Permission denied. You do not have access to perform this action."
-        "quota" in msg || "resource_exhausted" in msg ->
-            "Daily free-tier quota reached. Your saved local data remains available offline."
-        "unavailable" in msg || "network" in msg || "unable to resolve host" in msg ->
-            "No internet connection. Showing cached offline data where available."
+        "app check" in msg || "app attestation" in msg || "403" in msg ->
+            "Firebase App Check failed ($rawMessage). Register this debug device's App Check debug token in Firebase Console → App Check → Manage debug tokens."
+        rootError?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED || "unauthenticated" in msg ->
+            "Firebase Auth session rejected ([UNAUTHENTICATED]). Sign out and sign in with Google again."
+        rootError?.code == FirebaseFirestoreException.Code.NOT_FOUND ->
+            "Firestore database or document not found ([NOT_FOUND]): ${rawMessage.take(160)}"
+        rootError?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION ->
+            "Firestore precondition failed ([FAILED_PRECONDITION]): ${rawMessage.take(160)}"
+        rootError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED || "permission_denied" in msg || "permission denied" in msg ->
+            "Firestore permission denied ([PERMISSION_DENIED]): ${rawMessage.take(160).ifBlank { "Check sign-in status, App Check, and firestore.rules." }}"
+        rootError?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED || "quota" in msg || "resource_exhausted" in msg ->
+            "Daily free-tier quota reached ([RESOURCE_EXHAUSTED]). Your saved local data remains available offline."
+        rootError?.code == FirebaseFirestoreException.Code.UNAVAILABLE || "unavailable" in msg || "network" in msg || "unable to resolve host" in msg ->
+            "Cannot reach Firebase ([UNAVAILABLE]). Check internet connection; offline cache remains available."
+        codeLabel != null ->
+            "Firestore error [$codeLabel]: ${rawMessage.take(160).ifBlank { fallback }}"
+        rawMessage.isNotBlank() ->
+            "$fallback (${rawMessage.take(160)})"
         else -> fallback
     }
 }
