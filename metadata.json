@@ -1,0 +1,6 @@
+{
+  "name": "NEET OS",
+  "description": "AI-powered NEET UG study platform for Physics, Chemistry, and Biology with AI study planning, resource-grounded MCQ practice, mock tests, syllabus tracking, focus timer, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

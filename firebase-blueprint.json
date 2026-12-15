@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator UID allowlist entry.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Admin email address" },
+        "grantedAt": { "type": "string", "format": "date-time", "description": "Timestamp granted (serverTimestamp)" }
+      },
+      "required": ["email", "grantedAt"]
+    },
+    "OfficialSyllabus": {
+      "title": "OfficialSyllabus",
+      "description": "Versioned Official NEET UG Syllabus managed exclusively by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Syllabus title" },
+        "academicYear": { "type": "string", "description": "Academic year e.g. 2026-27" },
+        "version": { "type": "string", "description": "Version label e.g. v1.0" },
+        "publicationStatus": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
+        "sourceDocumentName": { "type": "string", "description": "Original filename of uploaded syllabus document" },
+        "chapters": { "type": "array", "description": "Structured NEET UG Physics, Chemistry, Biology chapters" },
+        "createdBy": { "type": "string", "description": "Administrator UID" },
+        "publishedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when published" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["title", "academicYear", "version", "publicationStatus", "chapters", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SharedResource": {
+      "title": "SharedResource",
+      "description": "Admin-managed educational PDF/document resource in Shared Study Resources repository.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "subject": { "type": "string", "enum": ["Physics", "Chemistry", "Biology", "All"] },
+        "chapter": { "type": "string" },
+        "topic": { "type": "string" },
+        "resourceType": { "type": "string", "enum": ["QUESTION_BANK", "REFERENCE_BOOK", "STUDY_NOTES", "PRACTICE_SHEET", "PYQ_COLLECTION", "REVISION_MATERIAL", "TOPIC_PDF", "OTHER"] },
+        "academicYear": { "type": "string" },
+        "originalFileName": { "type": "string" },
+        "storageLocation": { "type": "string" },
+        "fileSize": { "type": "integer" },
+        "fileType": { "type": "string" },
+        "version": { "type": "string" },
+        "adminId": { "type": "string" },
+        "publicationStatus": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
+        "processingStatus": { "type": "string", "enum": ["PENDING", "PROCESSING", "COMPLETED", "FAILED"] },
+        "contentHash": { "type": "string" },
+        "extractedTextStatus": { "type": "string", "enum": ["NONE", "LOCAL_TEXT", "OCR", "PARTIAL", "FAILED"] },
+        "pageCount": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "downloadAllowed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "resourceType", "originalFileName", "fileSize", "fileType", "version", "adminId", "publicationStatus", "processingStatus", "contentHash", "extractedTextStatus", "pageCount", "chunkCount", "downloadAllowed", "createdAt", "updatedAt"]
+    },
+    "ResourceChunk": {
+      "title": "ResourceChunk",
+      "description": "Indexed extracted text chunk from a Shared Study Resource with page reference.",
+      "type": "object",
+      "properties": {
+        "resourceId": { "type": "string" },
+        "resourceTitle": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapter": { "type": "string" },
+        "topic": { "type": "string" },
+        "pageNumber": { "type": "integer" },
+        "chunkIndex": { "type": "integer" },
+        "content": { "type": "string" },
+        "publicationStatus": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["resourceId", "resourceTitle", "subject", "pageNumber", "chunkIndex", "content", "publicationStatus", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Administrator announcement visible to authenticated students when published.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "priority": { "type": "string", "enum": ["NORMAL", "IMPORTANT", "URGENT"] },
+        "publicationStatus": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
+        "adminId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "priority", "publicationStatus", "adminId", "createdAt", "updatedAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Telemetry entry for AI usage monitoring (measured latency/status and estimated tokens).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "feature": { "type": "string", "enum": ["DAILY_SCHEDULE", "WEEKLY_SCHEDULE", "MONTHLY_SCHEDULE", "FULL_ROADMAP", "QUESTION_GEN", "RESOURCE_QUESTION_GEN", "EXPLANATION", "INSIGHTS"] },
+        "modelId": { "type": "string" },
+        "estimatedInputTokens": { "type": "integer" },
+        "estimatedOutputTokens": { "type": "integer" },
+        "latencyMs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["SUCCESS", "FAILED", "QUOTA_EXCEEDED", "CACHE_HIT"] },
+        "errorCategory": { "type": "string" },
+        "dayKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "feature", "modelId", "estimatedInputTokens", "estimatedOutputTokens", "latencyMs", "status", "dayKey", "createdAt"]
+    },
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Private student profile, study preferences, and aggregated activity summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "targetExamDate": { "type": "string" },
+        "dailyStudyHours": { "type": "integer" },
+        "sleepTime": { "type": "string" },
+        "wakeUpTime": { "type": "string" },
+        "coachingHours": { "type": "integer" },
+        "breakMinutes": { "type": "integer" },
+        "preferredSubject": { "type": "string", "enum": ["Physics", "Chemistry", "Biology", "Balanced"] },
+        "selectedSyllabusId": { "type": "string" },
+        "selectedSyllabusType": { "type": "string", "enum": ["OFFICIAL", "PERSONAL"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "totalStudyMinutes": { "type": "integer" },
+        "completedChaptersCount": { "type": "integer" },
+        "totalTestsTaken": { "type": "integer" },
+        "averageAccuracy": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "targetExamDate", "dailyStudyHours", "sleepTime", "wakeUpTime", "coachingHours", "breakMinutes", "preferredSubject", "selectedSyllabusType", "accountStatus", "onboardingCompleted", "createdAt", "updatedAt"]
+    },
+    "PersonalSyllabus": {
+      "title": "PersonalSyllabus",
+      "description": "Private student-authored personal NEET UG syllabus.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "chapters": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "academicYear", "chapters", "createdAt", "updatedAt"]
+    },
+    "ChapterProgress": {
+      "title": "ChapterProgress",
+      "description": "Per-chapter student completion, revision count, and accuracy.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "syllabusId": { "type": "string" },
+        "subject": { "type": "string", "enum": ["Physics", "Chemistry", "Biology"] },
+        "chapterName": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "revisionCount": { "type": "integer" },
+        "confidenceLevel": { "type": "string", "enum": ["WEAK", "MODERATE", "STRONG"] },
+        "accuracyPercent": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "syllabusId", "subject", "chapterName", "completed", "revisionCount", "confidenceLevel", "updatedAt"]
+    },
+    "StudySchedule": {
+      "title": "StudySchedule",
+      "description": "AI-generated and student-editable schedule (Daily, Weekly, Monthly, Roadmap).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "mode": { "type": "string", "enum": ["DAILY", "WEEKLY", "MONTHLY", "ROADMAP"] },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "syllabusId": { "type": "string" },
+        "syllabusVersion": { "type": "string" },
+        "items": { "type": "array" },
+        "milestones": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mode", "title", "syllabusId", "items", "active", "createdAt", "updatedAt"]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Recorded focus timer study session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "mode": { "type": "string", "enum": ["POMODORO", "CUSTOM", "STOPWATCH"] },
+        "subject": { "type": "string", "enum": ["Physics", "Chemistry", "Biology"] },
+        "chapter": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "dayKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mode", "subject", "durationMinutes", "dayKey", "createdAt"]
+    },
+    "PracticeAttempt": {
+      "title": "PracticeAttempt",
+      "description": "Recorded student MCQ practice session with mistakes and accuracy.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string", "enum": ["Physics", "Chemistry", "Biology"] },
+        "chapter": { "type": "string" },
+        "topic": { "type": "string" },
+        "difficulty": { "type": "string", "enum": ["EASY", "MEDIUM", "HARD"] },
+        "sourceResourceId": { "type": "string" },
+        "totalQuestions": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "accuracyPercent": { "type": "number" },
+        "durationSeconds": { "type": "integer" },
+        "weakTopics": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "chapter", "difficulty", "totalQuestions", "correctCount", "incorrectCount", "accuracyPercent", "durationSeconds", "createdAt"]
+    },
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "Recorded NEET test or mock test attempt with marks and subject breakdown.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "testType": { "type": "string", "enum": ["CHAPTER", "TOPIC", "SUBJECT", "WEEKLY", "MIXED", "FULL_MOCK"] },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "chapter": { "type": "string" },
+        "totalQuestions": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "unattemptedCount": { "type": "integer" },
+        "marksObtained": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "positiveMarks": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "accuracyPercent": { "type": "number" },
+        "durationSeconds": { "type": "integer" },
+        "configuredMinutes": { "type": "integer" },
+        "subjectBreakdown": { "type": "object" },
+        "weakTopics": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "testType", "title", "totalQuestions", "correctCount", "incorrectCount", "unattemptedCount", "marksObtained", "maxMarks", "accuracyPercent", "durationSeconds", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed administrator UID allowlist."
+    },
+    "/officialSyllabi/{syllabusId}": {
+      "schema": { "$ref": "#/entities/OfficialSyllabus" },
+      "description": "Official NEET UG Syllabus Repository (Admin-only write, students read PUBLISHED)."
+    },
+    "/sharedResources/{resourceId}": {
+      "schema": { "$ref": "#/entities/SharedResource" },
+      "description": "Shared Study Resources Repository (Admin-only write, students read PUBLISHED)."
+    },
+    "/resourceChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/ResourceChunk" },
+      "description": "Indexed text chunks extracted from Shared Study Resources."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Administrator announcements visible to authenticated students."
+    },
+    "/aiUsageLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AiUsageLog" },
+      "description": "AI usage telemetry for Admin AI Usage Monitor."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Private student profile and preferences."
+    },
+    "/users/{userId}/personalSyllabi/{syllabusId}": {
+      "schema": { "$ref": "#/entities/PersonalSyllabus" },
+      "description": "Private personal syllabi created by students."
+    },
+    "/users/{userId}/chapterProgress/{chapterId}": {
+      "schema": { "$ref": "#/entities/ChapterProgress" },
+      "description": "Per-student chapter completion and revision progress."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/StudySchedule" },
+      "description": "Per-student saved AI schedules (Daily, Weekly, Monthly, Roadmap)."
+    },
+    "/users/{userId}/studySessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StudySession" },
+      "description": "Per-student focus timer session history."
+    },
+    "/users/{userId}/practiceAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PracticeAttempt" },
+      "description": "Per-student MCQ practice history and mistakes."
+    },
+    "/users/{userId}/testAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/TestAttempt" },
+      "description": "Per-student NEET test and mock test results."
+    }
+  }
+}
